@@ -67,6 +67,10 @@ class Player {
   enum { kButtons = 3 };
   lv_obj_t* buttons_[kButtons];
   lv_obj_t* icons_[kButtons];
+  enum { kIconImages = 4 }; /* icons::kIcons */
+  unsigned char* icon_pixels_[kIconImages];
+  int icon_side_[kIconImages];
+  lv_image_dsc_t icon_dsc_[kIconImages];
   int button_x_[kButtons], button_y_[kButtons], button_size_[kButtons];
   int focus_;
   uint64_t flash_until_[kButtons];

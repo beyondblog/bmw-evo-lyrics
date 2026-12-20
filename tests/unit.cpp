@@ -10,6 +10,7 @@
 #include "artwork.hpp"
 #include "candidates.hpp"
 #include "control.hpp"
+#include "icons.hpp"
 #include "lyrics.hpp"
 #include "music.hpp"
 #include "report.hpp"
@@ -389,7 +390,7 @@ struct Sent {
   int count;
   uint8_t inst;
   control::Command last;
-  char notes[2048];
+  char notes[8192];
 };
 
 static bool fake_send(void* context, uint8_t fblock, uint8_t inst, const control::Command& c) {
@@ -496,9 +497,50 @@ static void test_control() {
   CHECK(again->learned(control::kNext));
   CHECK(strstr(sent->notes, "media player: 24.70 at 202e (its track time)"));
   CHECK(strstr(sent->notes, "control pause: 200 0 02 (iDrive sent it, then paused), kept"));
+  CHECK(strstr(sent->notes, "before paused (500 ms): 2024>202e 24.70 200 0 02"));
+  /* A song changed by something else: every command just before, any FBlock. */
+  k->on_most(0x2024, 0x2040, 0x31, 0x02, 0xC90, 0, none, 0, 29000);
+  k->on_most(0x2024, 0x2040, 0x82, 0x00, 0x400, 0, none, 0, 29000); /* the cluster's drawing: not told */
+  k->song(state(true, 3, 100), 30000);
+  CHECK(strstr(sent->notes, "before another song (1000 ms): 2024>2040 31.02 C90 0 -"));
+  CHECK(!strstr(sent->notes, "82.00"));
+  k->song(state(false, 3, 100), 40000);
+  CHECK(strstr(sent->notes, "paused, with no command seen on MOST in the 2500 ms before"));
   delete again;
   delete k;
   delete sent;
+}
+
+static void test_icons() {
+  const int n = 40;
+  unsigned char* px = static_cast<unsigned char*>(malloc(n * n * 4));
+  for (int i = 0; i < icons::kIcons; ++i) {
+    memset(px, 0x55, n * n * 4);
+    icons::draw(static_cast<icons::Icon>(i), n, px);
+    int solid = 0, part = 0;
+    bool white = true;
+    for (int k = 0; k < n * n; ++k) {
+      const unsigned char* p = px + k * 4;
+      if (p[0] != 255 || p[1] != 255 || p[2] != 255) white = false;
+      if (p[3] == 255) ++solid;
+      else if (p[3]) ++part;
+    }
+    CHECK(white);
+    CHECK(solid > n * n / 10);  // a real shape
+    CHECK(solid < n * n * 3 / 4);
+    CHECK(part > 0);            // smoothed edges
+    CHECK(px[3] == 0);          // corners clear
+    CHECK(px[(n * n - 1) * 4 + 3] == 0);
+  }
+  // Play's point is to the right, previous's to the left; pause's gap is clear.
+  icons::draw(icons::kPlay, n, px);
+  int mid = n / 2;
+  CHECK(px[(mid * n + n * 7 / 20) * 4 + 3] == 255);
+  CHECK(px[(n / 4 * n + n * 7 / 10) * 4 + 3] == 0);
+  icons::draw(icons::kPause, n, px);
+  CHECK(px[(mid * n + mid) * 4 + 3] == 0);
+  CHECK(px[(mid * n + n * 17 / 50) * 4 + 3] == 255);
+  free(px);
 }
 
 int main() {
@@ -513,6 +555,7 @@ int main() {
   test_report();
   test_artwork();
   test_control();
+  test_icons();
   if (failures) {
     fprintf(stderr, "%d failures\n", failures);
     return 1;

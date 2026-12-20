@@ -119,10 +119,11 @@ bool command_parse(const char* text, Command* out) {
 }
 
 Controller::Controller()
-    : send_(NULL), note_(NULL), context_(NULL), player_inst_(-1), player_addr_(0), seen_next_(0), changed_(false),
+    : send_(NULL), note_(NULL), context_(NULL), player_inst_(-1), player_addr_(0), seen_next_(0), heard_next_(0), changed_(false),
       pending_(false), pending_kind_(kPlay), pending_guess_(false), pending_at_(0), pressed_at_(0), presses_(0),
       last_kind_(kPlay), last_result_(kIdle), have_last_(false) {
   memset(seen_, 0, sizeof(seen_));
+  memset(heard_, 0, sizeof(heard_));
   memset(&pending_command_, 0, sizeof(pending_command_));
   memset(&last_, 0, sizeof(last_));
   for (int k = 0; k < kKinds; ++k) {
@@ -150,6 +151,19 @@ void Controller::note(const char* format, ...) {
 
 void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t inst, uint16_t fkt, uint8_t op,
                          const uint8_t* data, size_t len, uint64_t now_ms) {
+  if (is_command(op) && fblock != 0x82) {
+    Heard& h = heard_[heard_next_];
+    heard_next_ = (heard_next_ + 1) % kHeard;
+    h.src = src;
+    h.dst = dst;
+    h.fblock = fblock;
+    h.inst = inst;
+    h.command.fkt = fkt;
+    h.command.op = op;
+    h.command.len = static_cast<uint8_t>(len < sizeof(h.command.data) ? len : sizeof(h.command.data));
+    if (h.command.len) memcpy(h.command.data, data, h.command.len);
+    h.at = now_ms ? now_ms : 1;
+  }
   if (fblock != kFBlock) return;
   if (op == kStatus) {
     /* The player: the instance whose track time ticks (the source playing),
@@ -208,6 +222,7 @@ void Controller::event(int what, uint64_t now_ms) {
       return;
     }
   }
+  tell_heard(kWhat[what], now_ms);
   /* Someone else's command just before: learned. */
   for (size_t i = 0; i < kSeen; ++i) {
     Seen& s = seen_[(seen_next_ + kSeen - 1 - i) % kSeen];
@@ -227,6 +242,20 @@ void Controller::event(int what, uint64_t now_ms) {
     learn(kind, s.command, how);
     return;
   }
+}
+
+void Controller::tell_heard(const char* what, uint64_t now_ms) {
+  int told = 0;
+  for (size_t i = 0; i < kHeard; ++i) {
+    const Heard& h = heard_[(heard_next_ + i) % kHeard];
+    if (!h.at || now_ms < h.at || now_ms - h.at > kLearnMs) continue;
+    char text[48];
+    command_text(h.command, text, sizeof(text));
+    note("before %s (%u ms): %04x>%04x %02X.%02X %s", what, static_cast<unsigned>(now_ms - h.at), h.src, h.dst,
+         h.fblock, h.inst, text);
+    ++told;
+  }
+  if (!told) note("%s, with no command seen on MOST in the %u ms before", what, static_cast<unsigned>(kLearnMs));
 }
 
 void Controller::song(const State& now, uint64_t now_ms) {

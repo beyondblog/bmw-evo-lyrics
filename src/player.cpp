@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "artwork.hpp"
+#include "icons.hpp"
 #include "lyrics.hpp"
 #include "music.hpp"
 #include "nbt/app/log.hpp"
@@ -110,6 +111,9 @@ Player::Player()
   memset(bars_, 0, sizeof(bars_));
   memset(buttons_, 0, sizeof(buttons_));
   memset(icons_, 0, sizeof(icons_));
+  memset(icon_pixels_, 0, sizeof(icon_pixels_));
+  memset(icon_side_, 0, sizeof(icon_side_));
+  memset(icon_dsc_, 0, sizeof(icon_dsc_));
   memset(flash_until_, 0, sizeof(flash_until_));
   hint_[0] = 0;
   memset(bar_h_, 0, sizeof(bar_h_));
@@ -199,31 +203,50 @@ void Player::build(lv_obj_t* screen, int w, int h) {
 
   /* The right column. */
   const int x = S(392), cw = width_ - x - S(56);
-  /* The buttons, at the top right: previous, play or pause, next. */
-  static const char* const kIcons[kButtons] = {LV_SYMBOL_PREV, LV_SYMBOL_PLAY, LV_SYMBOL_NEXT};
-  const int small = S(72), big = S(88), spacing = S(18), top = S(40);
+  /* The buttons, at the top right, flat: previous and next bare icons,
+   * play or pause a plain disc of the accent colour. */
+  const int small = S(72), big = S(84), spacing = S(14), top = S(40);
   button_size_[2] = small;
-  button_x_[2] = width_ - S(56) - small;
+  button_x_[2] = width_ - S(48) - small;
   button_size_[1] = big;
   button_x_[1] = button_x_[2] - spacing - big;
   button_size_[0] = small;
   button_x_[0] = button_x_[1] - spacing - small;
+  /* The icons, drawn once at their size. */
+  const int icon_px[icons::kIcons] = {S(46), S(44), S(42), S(46)};
+  for (int k = 0; k < icons::kIcons; ++k) {
+    const size_t bytes = static_cast<size_t>(icon_px[k]) * icon_px[k] * 4;
+    if (!icon_pixels_[k] || icon_side_[k] != icon_px[k]) {
+      free(icon_pixels_[k]);
+      icon_pixels_[k] = static_cast<unsigned char*>(malloc(bytes));
+      icon_side_[k] = icon_px[k];
+      if (!icon_pixels_[k]) continue;
+      icons::draw(static_cast<icons::Icon>(k), icon_px[k], icon_pixels_[k]);
+    }
+    lv_image_dsc_t& d = icon_dsc_[k];
+    memset(&d, 0, sizeof(d));
+    d.header.magic = LV_IMAGE_HEADER_MAGIC;
+    d.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    d.header.w = static_cast<uint32_t>(icon_px[k]);
+    d.header.h = static_cast<uint32_t>(icon_px[k]);
+    d.header.stride = static_cast<uint32_t>(icon_px[k] * 4);
+    d.data_size = static_cast<uint32_t>(bytes);
+    d.data = icon_pixels_[k];
+  }
+  static const icons::Icon kIconOf[kButtons] = {icons::kPrev, icons::kPlay, icons::kNext};
   for (int i = 0; i < kButtons; ++i) {
     button_y_[i] = top + (big - button_size_[i]) / 2;
     buttons_[i] = plain(screen, button_x_[i], button_y_[i], button_size_[i], button_size_[i], i == 1 ? kPurple : kWhite,
                         button_size_[i] / 2);
-    if (i == 1) {
-      lv_obj_set_style_bg_grad_color(buttons_[i], lv_color_hex(kPink), 0);
-      lv_obj_set_style_bg_grad_dir(buttons_[i], LV_GRAD_DIR_VER, 0);
-    } else {
-      lv_obj_set_style_bg_opa(buttons_[i], LV_OPA_10, 0);
-    }
-    lv_obj_set_style_border_color(buttons_[i], lv_color_hex(kWhite), 0);
-    lv_obj_set_style_border_width(buttons_[i], 0, 0);
-    icons_[i] = lv_label_create(buttons_[i]);
-    lv_obj_set_style_text_font(icons_[i], &lv_font_montserrat_48, 0);
-    lv_obj_set_style_text_color(icons_[i], lv_color_hex(kWhite), 0);
-    lv_label_set_text(icons_[i], kIcons[i]);
+    if (i != 1) lv_obj_set_style_bg_opa(buttons_[i], LV_OPA_TRANSP, 0);
+    /* The focus: a soft halo round the disc, a faint disc behind an icon. */
+    lv_obj_set_style_outline_color(buttons_[i], lv_color_hex(kPurple), 0);
+    lv_obj_set_style_outline_opa(buttons_[i], LV_OPA_30, 0);
+    lv_obj_set_style_outline_width(buttons_[i], 0, 0);
+    lv_obj_set_style_outline_pad(buttons_[i], S(5), 0);
+    icons_[i] = lv_image_create(buttons_[i]);
+    if (icon_pixels_[kIconOf[i]]) lv_image_set_src(icons_[i], &icon_dsc_[kIconOf[i]]);
+    if (i != 1) lv_obj_set_style_image_opa(icons_[i], LV_OPA_90, 0);
     lv_obj_center(icons_[i]);
   }
   icon_playing_ = false;
@@ -377,7 +400,8 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
   const bool shows_playing = playing_shown(r, now_ms);
   if (shows_playing != icon_playing_) {
     icon_playing_ = shows_playing;
-    lv_label_set_text(icons_[1], shows_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    const int k = shows_playing ? icons::kPause : icons::kPlay;
+    if (icon_pixels_[k]) lv_image_set_src(icons_[1], &icon_dsc_[k]);
   }
   bool flashing = false;
   for (int i = 0; i < kButtons; ++i) {
@@ -484,7 +508,9 @@ bool Player::playing_shown(const report::Report* r, uint64_t now_ms) const {
 
 void Player::show_focus() {
   for (int i = 0; i < kButtons; ++i)
-    if (buttons_[i]) lv_obj_set_style_border_width(buttons_[i], i == focus_ ? S(4) : 0, 0);
+    if (!buttons_[i]) continue;
+    else if (i == 1) lv_obj_set_style_outline_width(buttons_[i], i == focus_ ? S(4) : 0, 0);
+    else lv_obj_set_style_bg_opa(buttons_[i], i == focus_ ? LV_OPA_10 : LV_OPA_TRANSP, 0);
 }
 
 bool Player::input(const nbt::ui::NavEvent& e, const report::Report* r, uint64_t now_ms, control::Kind* kind) {

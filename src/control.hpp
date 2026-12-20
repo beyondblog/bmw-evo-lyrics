@@ -79,7 +79,16 @@ class Controller {
   bool learned(Kind kind) const { return learned_[kind]; }
 
  private:
-  enum { kSeen = 4 };
+  enum { kSeen = 4, kHeard = 24 };
+  /* Any client's command to any FBlock (but the cluster's drawing), for the
+   * log when the song changes without our press: what iDrive really sends. */
+  struct Heard {
+    uint16_t src, dst;
+    uint8_t fblock, inst;
+    Command command;
+    uint64_t at;
+  };
+  void tell_heard(const char* what, uint64_t now_ms);
   struct Seen {
     Command command;
     uint64_t at;
@@ -97,6 +106,8 @@ class Controller {
   uint16_t player_addr_;
   Seen seen_[kSeen];
   size_t seen_next_;
+  Heard heard_[kHeard];
+  size_t heard_next_;
   Command commands_[kKinds];
   bool learned_[kKinds], changed_;
   unsigned tried_[kKinds];

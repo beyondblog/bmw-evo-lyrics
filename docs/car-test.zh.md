@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# 上车测试指南（0.3.1）
+# 上车测试指南（0.3.2）
 
 > 开发者自签名版本。修改主机软件有变砖风险，请在驻车状态下测试。
 > 本应用只读取总线和车机里的文字，往仪表的导航绘图区写文字；
@@ -42,9 +42,9 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 字体：安装包里带了思源黑体（Noto Sans SC，常用简繁汉字 + 日文假名 + 西文，约 1 万字），
 所以歌词里的**任何常用字**都能显示（以前内置字库只有几百个字）。
 
-### 播放控制（0.3.1 新增，需要实车验证）
+### 播放控制（还没在实车上生效，0.3.2 专门为排查加了日志）
 
-- 旋钮左右转：在三个按钮之间移动（白圈是当前按钮）；按下旋钮：按下这个按钮。
+- 旋钮左右转：在三个按钮之间移动（播放键外的紫色光圈、或上下首按钮后面的浅色圆底表示当前按钮）；按下旋钮：按下这个按钮。
 - 旋钮左右拨（推）：直接上一首／下一首。触摸屏可以直接点。
 - 短按 BACK：退出。
 
@@ -57,8 +57,22 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 2. **没学到时自己试**：按按钮会依次试几种候选指令，每次看 3 秒内歌曲有没有变化。
    没变化屏幕上会短暂提示“播放器没有响应”，下次自动换下一种；有用的就记住。
 
-**建议这样测**：先打开 Lyrics，**用方向盘的上下首按钮各切一次歌、用 iDrive 的媒体界面暂停／播放一次**，
-让它先学会；再回到 Lyrics 用按钮试。学到的指令保存在应用的数据目录里（文件 `controls`），重启后仍然有效。
+0.3.1 在车上按钮没反应：说明候选指令都不对，而且它没学到 iDrive 的指令（只盯着 24.70，
+iDrive 很可能把指令发给了别的功能块）。0.3.2 的做法：**歌曲每次暂停／播放／换歌、又不是 Lyrics 按的，
+就把之前 2.5 秒里 MOST 上看到的所有指令（任何功能块）都写进日志**，例如：
+
+    before another song (180 ms): 2024>202e 24.70 C90 0 -
+    paused, with no command seen on MOST in the 2500 ms before
+
+**请这样测（大约 2 分钟）**：
+
+1. 用 CarPlay 放歌，打开 Lyrics（停在 Lyrics 界面就行）。
+2. **方向盘**：下一首按一次，等 5 秒；上一首按一次，等 5 秒。
+3. **方向盘或 iDrive 上的暂停／播放**（如有静音键也可以）：暂停一次，等 5 秒，再播放一次。
+4. 再在 Lyrics 界面上把三个按钮各按一次，每次间隔 5 秒。
+5. 带回日志（应用日志和 service 日志都要）。
+
+有了这几行日志，就能看出 iDrive 实际发的是什么指令，下一版直接用它。
 
 ### 语言
 
@@ -81,14 +95,14 @@ CarPlay 只告诉车机封面的编号和大小（`MediaItemArtworkFileTransferI
 
 | 文件 | 用途 |
 | --- | --- |
-| `lyrics-0.3.1.nbt` | 安装包，已用指南针的开发者密钥签名 |
+| `lyrics-0.3.2.nbt` | 安装包，已用指南针的开发者密钥签名 |
 
 和指南针用同一把开发者密钥（指纹 `2e7e 0e68 201e 965b`），车上已经加过，**不用再加密钥**。
 
 ## 步骤
 
 1. 车上已经装好 NBT Manager，手机 App 已和车配对，指南针的开发者密钥已经在车上（装指南针时加过）。
-2. **安装**：把 `lyrics-0.3.1.nbt` 传到手机，在 App 里导入并安装。
+2. **安装**：把 `lyrics-0.3.2.nbt` 传到手机，在 App 里导入并安装。
    车机的审核页会列出权限：后台运行、MOST 总线（接收所有消息，向 82/24/31/32 发送）、
    车辆数据（娱乐系统的文字）。确认安装。
 3. **先用演示模式确认仪表能显示**：设置 **Demo lyrics** 设为 on，启动 Lyrics。
@@ -129,7 +143,8 @@ CarPlay 只告诉车机封面的编号和大小（`MediaItemArtworkFileTransferI
 2. **日志**：手机 App 里 Lyrics 的日志（应用日志和 service 日志都要）。重点是：
    - `song (first): '…' by '…', album '…', Playing, 1:01 of 3:45, app '…', artwork 164 (88926 bytes), lyrics on: '…'`：读到的歌曲信息
    - `artwork …`：封面找没找到（见上面“封面”）
-   - `media player: 24.70 at …`：找到的播放器；`media command seen: …`：iDrive 发给播放器的指令（**最关键**）
+   - `before paused / before another song …` 和 `… with no command seen on MOST …`：歌曲变化前总线上的指令（**最关键**）
+   - `media player: 24.70 at …`：找到的播放器；`media command seen: …`：iDrive 发给播放器的指令
    - `control …`：按钮发了什么、有没有效果、学到了什么
    - `fonts: Noto Sans SC (any character)`：字体加载成功；如果是 `built in (common characters)`，说明这台车的 NBT Manager 不支持随包文件，生僻字会显示不出来
    - `ui: N frames in 10 s: drawing … us, showing … us`（打开 **Debug log** 才有）：每帧画图用的时间，判断动画卡不卡
@@ -153,4 +168,4 @@ make APP_KEY=keys/compass-signing-key.pem APP_VERSION=0.3.2 APP_SEQ=3002 package
 ```
 
 `APP_SEQ` 每次发布必须比上一次大，车机才会当作更新。
-已经打好的包也可以只换签名：`sh tools/resign.sh build/lyrics-0.3.1.nbt keys/compass-signing-key.pem`。
+已经打好的包也可以只换签名：`sh tools/resign.sh build/lyrics-0.3.2.nbt keys/compass-signing-key.pem`。

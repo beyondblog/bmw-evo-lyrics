@@ -26,8 +26,8 @@ FORM ?= native
 BUILD_DIR ?= build
 OBJ_DIR := $(BUILD_DIR)/obj
 
-APP_VERSION ?= 0.3.1
-APP_SEQ ?= 3001
+APP_VERSION ?= 0.3.2
+APP_SEQ ?= 3002
 APP_KEY ?=
 # Sibling NBTFoundry checkouts; override as needed. The SDK is built into
 # $(BUILD_DIR)/sdk; the manager is only needed for packaging.
@@ -47,7 +47,7 @@ endif
 
 # --- Our sources. An upstream project goes in third_party/ as a submodule,
 # unmodified, compiled from its own source list with -w. ---
-APP_SRC := src/main.cpp src/artwork.cpp src/candidates.cpp src/control.cpp src/cluster.cpp src/hudterm.cpp src/lyrics.cpp src/most_port.cpp src/music.cpp src/player.cpp src/report.cpp src/sources.cpp src/text.cpp
+APP_SRC := src/main.cpp src/artwork.cpp src/candidates.cpp src/control.cpp src/cluster.cpp src/hudterm.cpp src/icons.cpp src/lyrics.cpp src/most_port.cpp src/music.cpp src/player.cpp src/report.cpp src/sources.cpp src/text.cpp
 # The screen's Chinese and Japanese characters (make text): generated C data.
 FONT_SRC := $(sort $(wildcard src/fonts/*.c))
 # The SDK's UI kit draws the screens in NBT Manager's look (docs/ui.md).
@@ -111,7 +111,7 @@ text:
 
 # --- Tests ---
 UNIT := $(BUILD_DIR)/lyrics-unit
-UNIT_SRC := tests/unit.cpp src/lyrics.cpp src/candidates.cpp src/music.cpp src/report.cpp src/artwork.cpp src/control.cpp
+UNIT_SRC := tests/unit.cpp src/lyrics.cpp src/candidates.cpp src/music.cpp src/report.cpp src/artwork.cpp src/control.cpp src/icons.cpp
 $(UNIT): $(UNIT_SRC) src/lyrics.hpp src/candidates.hpp src/music.hpp src/report.hpp src/artwork.hpp src/control.hpp tests/png4x2.inc
 	@mkdir -p $(dir $@)
 	$(CXX) -Isrc -std=c++11 -O1 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti $(ASAN_FLAGS) $(UNIT_SRC) -o $@

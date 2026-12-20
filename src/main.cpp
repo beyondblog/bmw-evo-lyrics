@@ -37,8 +37,33 @@
 #include "text.hpp"
 
 /* src/fonts (make text): the Chinese and Japanese characters of text/ and
- * tools/lyrics_chars.txt, on the kit's Latin fonts. */
-extern "C" const nbt_ui_font_set lyrics_fonts;
+ * tools/lyrics_chars.txt, on the kit's Latin fonts. A song's title is
+ * Chinese whatever the language shown, so every language draws with the
+ * Chinese faces (which fall back to the Latin ones of the same size, on the
+ * same line) and Japanese with its own; the set is constant data only. */
+extern "C" {
+extern const lv_font_t lyrics_fonts_sc_14, lyrics_fonts_sc_18, lyrics_fonts_sc_24, lyrics_fonts_sc_28,
+    lyrics_fonts_sc_36, lyrics_fonts_sc_48;
+extern const lv_font_t lyrics_fonts_jp_14, lyrics_fonts_jp_18, lyrics_fonts_jp_24, lyrics_fonts_jp_28,
+    lyrics_fonts_jp_36, lyrics_fonts_jp_48;
+extern const lv_font_t nbt_ui_fonts_code_96;
+}
+
+namespace {
+
+const nbt_ui_font_set kFonts = {
+    {
+        {&lyrics_fonts_sc_14, &lyrics_fonts_sc_18, &lyrics_fonts_sc_24, &lyrics_fonts_sc_28, &lyrics_fonts_sc_36,
+         &lyrics_fonts_sc_48},
+        {&lyrics_fonts_sc_14, &lyrics_fonts_sc_18, &lyrics_fonts_sc_24, &lyrics_fonts_sc_28, &lyrics_fonts_sc_36,
+         &lyrics_fonts_sc_48},
+        {&lyrics_fonts_jp_14, &lyrics_fonts_jp_18, &lyrics_fonts_jp_24, &lyrics_fonts_jp_28, &lyrics_fonts_jp_36,
+         &lyrics_fonts_jp_48},
+    },
+    {&lv_font_montserrat_48, &nbt_ui_fonts_code_96},
+};
+
+}  // namespace
 
 namespace {
 
@@ -658,7 +683,7 @@ int main(int argc, char** argv) {
   /* 2. The screen: the window on a user launch; a health check draws off
    * screen. */
   nbt::ui::Window window;
-  const nbt::ui::WindowConfig look = {"Lyrics", 0, 0, false, &lyrics_fonts, 0};
+  const nbt::ui::WindowConfig look = {"Lyrics", 0, 0, false, &kFonts, 0};
   if (!window.open(lifecycle, look)) return 1;
 
   /* Without a service (an older manager) this process does the work while

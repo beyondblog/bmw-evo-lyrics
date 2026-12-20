@@ -84,28 +84,11 @@ lv_obj_t* text(lv_obj_t* parent, const lv_font_t* font, uint32_t color, int x, i
   lv_obj_set_pos(o, x, y);
   lv_obj_set_width(o, w);
   lv_label_set_long_mode(o, mode);
+  /* One line, cut with dots, never wrapped onto the next row (the label's
+   * height grows with its text otherwise); line_ sets two lines itself. */
+  if (mode == LV_LABEL_LONG_MODE_DOTS || mode == LV_LABEL_LONG_MODE_CLIP) lv_obj_set_height(o, lv_font_get_line_height(font));
   lv_label_set_text(o, "");
   return o;
-}
-
-/* A report's cluster state in the language shown. */
-const char* state_text(const char* state) {
-  static const struct {
-    const char* name;
-    txt::TextId id;
-  } kStates[] = {{"off", txt::T_ST_OFF},
-                 {"no MOST channel", txt::T_ST_NO_CHANNEL},
-                 {"no MOST link", txt::T_ST_NO_LINK},
-                 {"no cluster terminal", txt::T_ST_NO_TERMINAL},
-                 {"measuring", txt::T_ST_MEASURING},
-                 {"layout unknown", txt::T_ST_NO_LAYOUT},
-                 {"navigation draws", txt::T_ST_YIELDING},
-                 {"cluster silent", txt::T_ST_SILENT},
-                 {"idle", txt::T_ST_IDLE},
-                 {"showing", txt::T_ST_SHOWING}};
-  for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i)
-    if (!strcmp(state, kStates[i].name)) return txt::tr(kStates[i].id);
-  return state;
 }
 
 /* 0..1000 eased out (a cubic), for 0..1000 of the way. */
@@ -119,14 +102,19 @@ int ease_out(int k) {
 Player::Player()
     : built_(false), width_(1280), height_(480), regular_data_(NULL), bold_data_(NULL), regular_size_(0),
       bold_size_(0), f_line_(NULL), f_prev_(NULL), f_name_(NULL), f_meta_(NULL), f_small_(NULL), f_note_(NULL),
-      art_box_(NULL), art_image_(NULL), art_note_(NULL), app_(NULL), cluster_(NULL), name_(NULL), meta_(NULL),
+      art_box_(NULL), art_image_(NULL), art_note_(NULL), focus_(1), wanted_playing_(-1), wanted_until_(0),
+      presses_seen_(0), hint_until_(0), icon_playing_(false), app_(NULL), name_(NULL), meta_(NULL),
       prev_(NULL), line_(NULL), track_(NULL), fill_(NULL), knob_(NULL), elapsed_(NULL), total_(NULL), line_y_(0),
       prev_y_(0), wave_y_(0), wave_max_(0), track_x_(0), track_w_(0), fill_w_(-1), art_id_(0), art_pixels_(NULL),
       art_shown_(false), line_at_(0), animating_(false), seed_(0), wave_t_(0), wave_at_(0) {
   memset(bars_, 0, sizeof(bars_));
+  memset(buttons_, 0, sizeof(buttons_));
+  memset(icons_, 0, sizeof(icons_));
+  memset(flash_until_, 0, sizeof(flash_until_));
+  hint_[0] = 0;
   memset(bar_h_, 0, sizeof(bar_h_));
   memset(&art_dsc_, 0, sizeof(art_dsc_));
-  s_app_[0] = s_cluster_[0] = s_name_[0] = s_meta_[0] = s_prev_[0] = s_line_[0] = 0;
+  s_app_[0] = s_name_[0] = s_meta_[0] = s_prev_[0] = s_line_[0] = 0;
   s_elapsed_[0] = s_total_[0] = art_path_[0] = 0;
 }
 
@@ -211,11 +199,40 @@ void Player::build(lv_obj_t* screen, int w, int h) {
 
   /* The right column. */
   const int x = S(392), cw = width_ - x - S(56);
-  app_ = text(screen, f_small_, kMuted, x, S(54), cw - S(300), LV_LABEL_LONG_MODE_DOTS);
-  cluster_ = text(screen, f_small_, kDim, width_ - S(56) - S(300), S(54), S(300), LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_style_text_align(cluster_, LV_TEXT_ALIGN_RIGHT, 0);
-  name_ = text(screen, f_name_, kWhite, x, S(86), cw, LV_LABEL_LONG_MODE_DOTS);
+  /* The buttons, at the top right: previous, play or pause, next. */
+  static const char* const kIcons[kButtons] = {LV_SYMBOL_PREV, LV_SYMBOL_PLAY, LV_SYMBOL_NEXT};
+  const int small = S(72), big = S(88), spacing = S(18), top = S(40);
+  button_size_[2] = small;
+  button_x_[2] = width_ - S(56) - small;
+  button_size_[1] = big;
+  button_x_[1] = button_x_[2] - spacing - big;
+  button_size_[0] = small;
+  button_x_[0] = button_x_[1] - spacing - small;
+  for (int i = 0; i < kButtons; ++i) {
+    button_y_[i] = top + (big - button_size_[i]) / 2;
+    buttons_[i] = plain(screen, button_x_[i], button_y_[i], button_size_[i], button_size_[i], i == 1 ? kPurple : kWhite,
+                        button_size_[i] / 2);
+    if (i == 1) {
+      lv_obj_set_style_bg_grad_color(buttons_[i], lv_color_hex(kPink), 0);
+      lv_obj_set_style_bg_grad_dir(buttons_[i], LV_GRAD_DIR_VER, 0);
+    } else {
+      lv_obj_set_style_bg_opa(buttons_[i], LV_OPA_10, 0);
+    }
+    lv_obj_set_style_border_color(buttons_[i], lv_color_hex(kWhite), 0);
+    lv_obj_set_style_border_width(buttons_[i], 0, 0);
+    icons_[i] = lv_label_create(buttons_[i]);
+    lv_obj_set_style_text_font(icons_[i], &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(icons_[i], lv_color_hex(kWhite), 0);
+    lv_label_set_text(icons_[i], kIcons[i]);
+    lv_obj_center(icons_[i]);
+  }
+  icon_playing_ = false;
+  show_focus();
+  const int text_w = button_x_[0] - x - S(24);
+  app_ = text(screen, f_small_, kMuted, x, S(54), text_w, LV_LABEL_LONG_MODE_DOTS);
+  name_ = text(screen, f_name_, kWhite, x, S(86), text_w, LV_LABEL_LONG_MODE_DOTS);
   meta_ = text(screen, f_meta_, kMuted, x, S(140), cw, LV_LABEL_LONG_MODE_DOTS);
+  (void)cw;
   prev_y_ = S(192);
   prev_ = text(screen, f_prev_, kDim, x, prev_y_, cw, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_opa(prev_, LV_OPA_60, 0);
@@ -252,7 +269,7 @@ void Player::build(lv_obj_t* screen, int w, int h) {
   fill_w_ = -1;
 
   /* Everything shown again. */
-  s_app_[0] = s_cluster_[0] = s_name_[0] = s_meta_[0] = s_prev_[0] = s_line_[0] = 0;
+  s_app_[0] = s_name_[0] = s_meta_[0] = s_prev_[0] = s_line_[0] = 0;
   s_elapsed_[0] = s_total_[0] = 0;
   animating_ = false;
   built_ = true;
@@ -338,12 +355,39 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
   } else {
     snprintf(b, sizeof(b), "%s", txt::tr(txt::T_TITLE));
   }
-  set_text(app_, s_app_, sizeof(s_app_), b);
-  char cl[96] = "";
-  if (r) {
-    nbt::ui::textf(cl, sizeof(cl), txt::tr(txt::T_CLUSTER), state_text(r->state));
+  /* What a press did, when it did nothing: for a few seconds instead. */
+  if (r && r->presses != presses_seen_) {
+    presses_seen_ = r->presses;
+    const char* why = !strcmp(r->result, "no-effect") ? txt::tr(txt::T_CTL_NO_EFFECT)
+                      : !strcmp(r->result, "no-player") ? txt::tr(txt::T_CTL_NO_PLAYER)
+                      : !strcmp(r->result, "not-sent")  ? txt::tr(txt::T_CTL_NOT_SENT)
+                                                        : NULL;
+    if (why) {
+      snprintf(hint_, sizeof(hint_), "%s", why);
+      hint_until_ = now_ms + 4000;
+    }
+    /* "sent" first, then the outcome: the same press, seen again. */
+    if (!strcmp(r->result, "sent")) --presses_seen_;
   }
-  set_text(cluster_, s_cluster_, sizeof(s_cluster_), cl);
+  const bool hinting = hint_until_ && now_ms < hint_until_;
+  set_text(app_, s_app_, sizeof(s_app_), hinting ? hint_ : b);
+  lv_obj_set_style_text_color(app_, lv_color_hex(hinting ? kOrange : kMuted), 0);
+
+  /* The buttons: the middle one's icon, a press's flash. */
+  const bool shows_playing = playing_shown(r, now_ms);
+  if (shows_playing != icon_playing_) {
+    icon_playing_ = shows_playing;
+    lv_label_set_text(icons_[1], shows_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+  }
+  bool flashing = false;
+  for (int i = 0; i < kButtons; ++i) {
+    const bool on = flash_until_[i] && now_ms < flash_until_[i];
+    if (flash_until_[i] && !on) {
+      flash_until_[i] = 0;
+      lv_obj_set_style_transform_scale(buttons_[i], 256, 0);
+    }
+    flashing = flashing || on;
+  }
 
   /* The song, or what the screen waits for. */
   const char* name = "";
@@ -428,8 +472,75 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
   if (show_bar == lv_obj_is_hidden(fill_)) lv_obj_set_hidden(fill_, !show_bar);
   if (song == lv_obj_is_hidden(track_)) lv_obj_set_hidden(track_, !song);
 
-  if (animating_ || playing || moving) return 40; /* 25 frames a second */
+  if (animating_ || playing || moving || flashing) return 40; /* 25 frames a second */
   return 250;
+}
+
+bool Player::playing_shown(const report::Report* r, uint64_t now_ms) const {
+  const bool reported = r && report::playing(*r);
+  if (wanted_playing_ >= 0 && now_ms < wanted_until_ && (wanted_playing_ == 1) != reported) return wanted_playing_ == 1;
+  return reported;
+}
+
+void Player::show_focus() {
+  for (int i = 0; i < kButtons; ++i)
+    if (buttons_[i]) lv_obj_set_style_border_width(buttons_[i], i == focus_ ? S(4) : 0, 0);
+}
+
+bool Player::input(const nbt::ui::NavEvent& e, const report::Report* r, uint64_t now_ms, control::Kind* kind) {
+  if (!built_) return false;
+  int pressed = -1;
+  switch (e.key) {
+    case nbt::ui::kNavPrev:
+    case nbt::ui::kNavUp:
+      focus_ = focus_ > 0 ? focus_ - 1 : 0;
+      show_focus();
+      return false;
+    case nbt::ui::kNavNext:
+    case nbt::ui::kNavDown:
+      focus_ = focus_ < kButtons - 1 ? focus_ + 1 : kButtons - 1;
+      show_focus();
+      return false;
+    case nbt::ui::kNavLeft:
+      pressed = 0;
+      break;
+    case nbt::ui::kNavRight:
+      pressed = 2;
+      break;
+    case nbt::ui::kNavSelect:
+      pressed = focus_;
+      break;
+    case nbt::ui::kNavTap:
+      for (int i = 0; i < kButtons; ++i) {
+        const int pad = S(12);
+        if (e.x >= button_x_[i] - pad && e.x < button_x_[i] + button_size_[i] + pad && e.y >= button_y_[i] - pad &&
+            e.y < button_y_[i] + button_size_[i] + pad)
+          pressed = i;
+      }
+      break;
+    default:
+      return false;
+  }
+  if (pressed < 0) return false;
+  if (focus_ != pressed) {
+    focus_ = pressed;
+    show_focus();
+  }
+  flash_until_[pressed] = now_ms + 160;
+  lv_obj_set_style_transform_pivot_x(buttons_[pressed], button_size_[pressed] / 2, 0);
+  lv_obj_set_style_transform_pivot_y(buttons_[pressed], button_size_[pressed] / 2, 0);
+  lv_obj_set_style_transform_scale(buttons_[pressed], 230, 0);
+  if (pressed == 0) {
+    *kind = control::kPrev;
+  } else if (pressed == 2) {
+    *kind = control::kNext;
+  } else {
+    const bool now_playing = playing_shown(r, now_ms);
+    *kind = now_playing ? control::kPause : control::kPlay;
+    wanted_playing_ = now_playing ? 0 : 1;
+    wanted_until_ = now_ms + 3000;
+  }
+  return true;
 }
 
 }  // namespace player

@@ -48,7 +48,7 @@ layout|Cluster layout|auto|auto,classic,plane
 --setting
 demo|Demo lyrics|off|off,on
 --setting
-scan|Scan handles at start|off|off,on
+language|Language|auto|auto,en,zh,ja,de,fr
 --setting
 debug_log|Debug log|off|off,on
 --icon

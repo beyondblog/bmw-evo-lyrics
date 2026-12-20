@@ -47,6 +47,14 @@ Sans SC (GB2312, Big5's common characters, kana, Latin...) cut by
 `tools/make_ttf.py` into `assets/fonts` and carried as package assets, with
 LVGL's Tiny TTF; without assets, with the bitmap fonts built in.
 
+The buttons (previous, play/pause, next; the knob, a push, a tap, a tilt)
+go to the service through a file and over MOST to the AuxiliaryInput player
+whose track time ticks (`src/control.hpp`): the command iDrive sends before
+the song pauses, plays or changes is learned, candidates are tried
+otherwise, each press is checked against the song, and what works is kept.
+BACK closes the application. The language is NBT Manager's (iDrive's when
+Automatic) or the `Language` setting's.
+
 The artwork: iAP2 names it only by id and size, so the service looks for a
 file of that size under `/dev/shmem`, `/tmp`, `/var/tmp`, `/fs/tmpfs` and
 `/var` (`LYRICS_ART_ROOTS`) and logs what it finds; the screen decodes JPEG
@@ -65,7 +73,7 @@ fonttools and pillow, `zstd`; `fonts-noto-cjk` to remake the fonts. Clone with
 make -C ../sdk toolchain                            # once
 make -j"$(nproc)" host test test-asan check-static-init
 make -j"$(nproc)" native native-check
-make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.3.0.nbt
+make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.3.1.nbt
 ```
 
 `make text` remakes `src/text.*` and the fonts from `text/*.txt` and
@@ -80,7 +88,7 @@ that has Compass needs no new key. `keys/` is ignored by git. A package built
 elsewhere can be signed again with only openssl:
 
 ```sh
-sh tools/resign.sh build/lyrics-0.3.0.nbt keys/compass-signing-key.pem
+sh tools/resign.sh build/lyrics-0.3.1.nbt keys/compass-signing-key.pem
 ```
 
 ## Licence

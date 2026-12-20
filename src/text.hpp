@@ -17,17 +17,9 @@ enum TextId {
   T_PLAYING,  // at most 200 bytes
   T_PAUSED,  // at most 200 bytes
   T_LYRICS_OFF,  // at most 200 bytes
-  T_CLUSTER,  // at most 200 bytes
-  T_ST_OFF,  // at most 200 bytes
-  T_ST_NO_CHANNEL,  // at most 200 bytes
-  T_ST_NO_LINK,  // at most 200 bytes
-  T_ST_NO_TERMINAL,  // at most 200 bytes
-  T_ST_MEASURING,  // at most 200 bytes
-  T_ST_NO_LAYOUT,  // at most 200 bytes
-  T_ST_YIELDING,  // at most 200 bytes
-  T_ST_SILENT,  // at most 200 bytes
-  T_ST_IDLE,  // at most 200 bytes
-  T_ST_SHOWING,  // at most 200 bytes
+  T_CTL_NO_EFFECT,  // at most 200 bytes
+  T_CTL_NO_PLAYER,  // at most 200 bytes
+  T_CTL_NOT_SENT,  // at most 200 bytes
   kTextCount
 };
 

@@ -7,6 +7,7 @@
  *   S  key mode piece line previous      the cluster's text and the one before
  *   M  present status elapsed elapsed_at duration artwork_id artwork_size
  *      lyrics_on artwork_path name artist album app
+ *   K  presses kind result player     the last button press and what it did
  *   E
  *
  * Pure: host-tested. */
@@ -30,6 +31,10 @@ struct Report {
   uint32_t elapsed_ms, duration_ms, artwork_id, artwork_size;
   uint64_t elapsed_at_ms;
   char artwork[kPath], name[kText], artist[kText], album[kText], app[64];
+  /* The media controls. */
+  unsigned presses;
+  char control[8], result[12];
+  bool player;
 };
 
 /* Parses `text` (cut in place). False when it is incomplete (being written)

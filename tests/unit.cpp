@@ -9,6 +9,7 @@
 
 #include "artwork.hpp"
 #include "candidates.hpp"
+#include "control.hpp"
 #include "lyrics.hpp"
 #include "music.hpp"
 #include "report.hpp"
@@ -384,6 +385,122 @@ static void test_artwork() {
   free(out);
 }
 
+struct Sent {
+  int count;
+  uint8_t inst;
+  control::Command last;
+  char notes[2048];
+};
+
+static bool fake_send(void* context, uint8_t fblock, uint8_t inst, const control::Command& c) {
+  Sent* s = static_cast<Sent*>(context);
+  CHECK(fblock == 0x24);
+  ++s->count;
+  s->inst = inst;
+  s->last = c;
+  return true;
+}
+
+static void fake_note(void* context, const char* line) {
+  Sent* s = static_cast<Sent*>(context);
+  const size_t at = strlen(s->notes);
+  snprintf(s->notes + at, sizeof(s->notes) - at, "%s\n", line);
+}
+
+static control::State state(bool playing, uint32_t song, uint32_t elapsed) {
+  control::State st;
+  st.present = true;
+  st.playing = playing;
+  st.paused = !playing;
+  st.song = song;
+  st.elapsed_ms = elapsed;
+  return st;
+}
+
+static void test_control() {
+  /* Commands as text. */
+  control::Command c;
+  char text[48];
+  CHECK(control::command_parse("200 0 02", &c) && c.fkt == 0x200 && c.op == 0 && c.len == 1 && c.data[0] == 2);
+  control::command_text(c, text, sizeof(text));
+  CHECK(!strcmp(text, "200 0 02"));
+  CHECK(control::command_parse("C90 0 -", &c) && c.fkt == 0xC90 && c.len == 0);
+  control::command_text(c, text, sizeof(text));
+  CHECK(!strcmp(text, "C90 0 -"));
+  CHECK(control::command_parse("C91 3 0102", &c) && c.op == 3 && c.len == 2 && c.data[1] == 2);
+  CHECK(!control::command_parse("C90", &c));
+  CHECK(!control::command_parse("C90 0 0", &c));
+  CHECK(!control::command_parse("XYZ 0 -", &c));
+
+  Sent* sent = new Sent;
+  memset(sent, 0, sizeof(*sent));
+  control::Controller* k = new control::Controller;
+  k->init(&fake_send, &fake_note, sent);
+  /* No player: nothing sent. */
+  k->press(control::kNext, 1000);
+  CHECK(sent->count == 0 && k->last_result() == control::kNoPlayer);
+  /* The Bluetooth instance tells of a song, then CarPlay's track time ticks. */
+  const uint8_t none[1] = {0};
+  k->on_most(0x2030, 0x2024, 0x24, 0x0E, 0xC9D, 0xC, none, 1, 1100);
+  CHECK(k->player_instance() == 0x0E);
+  k->on_most(0x202E, 0x2024, 0x24, 0x70, 0xC8E, 0xC, none, 1, 1200);
+  CHECK(k->player_instance() == 0x70);
+  k->on_most(0x2030, 0x2024, 0x24, 0x0E, 0xC9D, 0xC, none, 1, 1300);
+  CHECK(k->player_instance() == 0x70); /* the one that ticks stays */
+
+  k->song(state(true, 1, 10000), 2000);
+  /* Learned from iDrive: its command, then the pause. */
+  const uint8_t two[1] = {2};
+  k->on_most(0x2024, 0x202E, 0x24, 0x70, 0x200, 0, two, 1, 3000);
+  k->on_most(0x2024, 0x202E, 0x24, 0x70, 0x001, 0, two, 1, 3000); /* a notification: not a command */
+  k->song(state(false, 1, 11000), 3500);
+  CHECK(k->learned(control::kPause));
+  CHECK(k->take_changed() && !k->take_changed());
+  /* A press of a learned command. */
+  k->press(control::kPause, 5000);
+  CHECK(sent->count == 1 && sent->inst == 0x70 && sent->last.fkt == 0x200 && sent->last.data[0] == 2);
+  /* Too soon after: busy. */
+  k->press(control::kPlay, 5100);
+  CHECK(k->last_result() == control::kBusy && sent->count == 1);
+  /* Play: the candidate, and it works. */
+  k->press(control::kPlay, 6000);
+  CHECK(sent->count == 2 && sent->last.fkt == 0x200 && sent->last.data[0] == 0);
+  k->song(state(true, 1, 11000), 6500);
+  CHECK(k->last_result() == control::kWorked && k->learned(control::kPlay));
+  /* Next: no effect, then another candidate, which works. */
+  k->press(control::kNext, 8000);
+  CHECK(sent->last.fkt == 0xC90 && sent->last.len == 0);
+  k->song(state(true, 1, 13000), 11500);
+  CHECK(k->last_result() == control::kNoEffect && !k->learned(control::kNext));
+  k->press(control::kNext, 12000);
+  CHECK(sent->last.fkt == 0xC90 && sent->last.len == 1 && sent->last.data[0] == 1);
+  k->song(state(true, 2, 500), 12600);
+  CHECK(k->last_result() == control::kWorked && k->learned(control::kNext));
+  /* Previous: the same song from its start counts. */
+  k->press(control::kPrev, 20000);
+  CHECK(sent->last.fkt == 0xC91);
+  k->song(state(true, 2, 8000), 20100);
+  k->song(state(true, 2, 300), 20400);
+  CHECK(k->last_result() == control::kWorked && k->learned(control::kPrev));
+
+  /* Kept and read back. */
+  char saved[256];
+  k->save(saved, sizeof(saved));
+  CHECK(!strcmp(saved, "play 200 0 00\npause 200 0 02\nnext C90 0 01\nprev C91 0 -\n"));
+  control::Controller* again = new control::Controller;
+  again->load(saved);
+  char back[256];
+  again->save(back, sizeof(back));
+  CHECK(!strcmp(saved, back));
+  again->load("junk\nnext nonsense\n");
+  CHECK(again->learned(control::kNext));
+  CHECK(strstr(sent->notes, "media player: 24.70 at 202e (its track time)"));
+  CHECK(strstr(sent->notes, "control pause: 200 0 02 (iDrive sent it, then paused), kept"));
+  delete again;
+  delete k;
+  delete sent;
+}
+
 int main() {
   test_split();
   test_numeric();
@@ -395,6 +512,7 @@ int main() {
   test_music();
   test_report();
   test_artwork();
+  test_control();
   if (failures) {
     fprintf(stderr, "%d failures\n", failures);
     return 1;

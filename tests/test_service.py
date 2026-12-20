@@ -49,7 +49,7 @@ class Bridge:
     def __init__(self, sizes, answer=True):
         self.app_end, self.end = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.sizes, self.answer = sizes, answer
-        self.calls, self.questions, self.lock = [], [], threading.Lock()
+        self.calls, self.questions, self.sends, self.lock = [], [], [], threading.Lock()
         self.track = None  # (title, artist) the media FBlock answers with
         self.running = True
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -83,6 +83,7 @@ class Bridge:
             if fblock != 0x82:
                 with self.lock:
                     self.questions.append((fblock, inst, fkt, op))
+                    self.sends.append((fblock, inst, fkt, op, bytes(data)))
                 if fblock == 0x24 and inst == 0x53 and fkt == 0xCE4 and op == 1 and self.track:
                     self.status(0xCE4, b"\x01" + utf16(self.track[0]) + utf16(self.track[1]))
                 continue
@@ -386,6 +387,71 @@ class ServiceTest(unittest.TestCase):
 
         song("我想 在每一个清晨", 70000, status="Paused")
         self.wait_logged("song: '我想，我想' by '洪启', album '一个人的旅行', Paused, 1:10 of 3:45")
+
+    def test_play_pause_next_and_previous_learned_and_tried(self):
+        """The CarPlay player is the AuxiliaryInput instance whose track time
+        ticks; a command iDrive sends it, followed by a pause, is learned;
+        the screen's presses go to it and are checked against the song."""
+        np = self.pps / "services/multimedia/iap2_wifi"
+        np.mkdir(parents=True)
+
+        def song(name, status="Playing", elapsed=30000):
+            (np / "nowplaying").write_text(pps_object(
+                "nowplaying", MediaItemTitle=("", "一句歌词"), MediaItemArtist=("", "歌手 — " + name),
+                PlaybackStatus=("", status), PlaybackElapsedTimeInMilliseconds=("n", str(elapsed)),
+                MediaItemPlaybackDurationInMilliseconds=("n", "200000")))
+
+        def press(kind):
+            (self.dir / "data" / "command").write_text(f"{int(time.monotonic() * 1000)} {kind}\n")
+
+        def sent(fkt, data, timeout=5.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                with bridge.lock:
+                    if (0x24, 0x70, fkt, 0, data) in bridge.sends:
+                        return
+                time.sleep(0.05)
+            self.fail(f"24.70.{fkt:03X} {data.hex()} not sent: {bridge.sends}\n" + self.logged()[-2000:])
+
+        song("第一首")
+        bridge = Bridge(self.PLANE)
+        self.launch(bridge, most_query="off")
+        # No player yet: a press says so.
+        self.wait_logged("song (first): '第一首'")
+        press("next")
+        self.wait_logged("control next: no media player seen yet")
+        bridge.status(0xC8E, b"\x00\x00\x00\x02\xd3\x30\x00\x03\xc0\xf0", inst=0x70)
+        self.wait_logged(f"media player: 24.70 at {AUX:04x} (its track time)")
+
+        # iDrive pauses: its command, then PPS says Paused.
+        bridge.end.send(message(0x2024, AUX, 0x24, 0x70, 0x200, 0, b"\x02"))
+        self.wait_logged("media command seen: 24.70 200 0 02 from 2024")
+        song("第一首", status="Paused")
+        self.wait_logged("control pause: 200 0 02 (iDrive sent it, then paused), kept")
+        self.assertEqual((self.dir / "data" / "controls").read_text(), "pause 200 0 02\n")
+
+        # Play: a candidate, and it works.
+        press("play")
+        sent(0x200, b"\x00")
+        song("第一首", status="Playing")
+        self.wait_logged("control play worked: playing after")
+        self.wait_logged("control play: 200 0 00 (it worked), kept")
+
+        # Next: the first candidate does nothing, the second works.
+        press("next")
+        sent(0xC90, b"")
+        self.wait_logged("control next: no effect in 3 s (C90 0 -); next time another command", timeout=6)
+        press("next")
+        sent(0xC90, b"\x01")
+        song("第二首")
+        self.wait_logged("control next worked: another song after")
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and "next" not in (self.dir / "data" / "controls").read_text():
+            time.sleep(0.05)
+        self.assertEqual((self.dir / "data" / "controls").read_text(),
+                         "play 200 0 00\npause 200 0 02\nnext C90 0 01\n")
+        report = self.report()
+        self.assertRegex(report, r"\nK\t\d+\tnext\tworked\t1\n")
 
     def test_the_source_setting_limits_the_automatic_choice(self):
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))

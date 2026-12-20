@@ -205,8 +205,50 @@ class UserLaunchTest(unittest.TestCase):
         app = self.start()
         self.controller.send(controller_state(1))  # keys count once all were seen up
         self.controller.send(controller_state(2, BACK))
-        app.wait(r"BACK held: closing", timeout=3)
+        app.wait(r"BACK: closing", timeout=3)
         self.assertEqual(app.stop(None), 0, app.seen[-20:])
+
+    def test_back_tapped_quits(self):
+        app = self.start()
+        self.controller.send(controller_state(1))
+        self.controller.send(controller_state(2, BACK))
+        time.sleep(0.1)
+        self.controller.send(controller_state(3))
+        app.wait(r"BACK: closing", timeout=3)
+        self.assertEqual(app.stop(None), 0, app.seen[-20:])
+
+    def test_the_buttons_go_to_the_service(self):
+        """A push presses the focused button (play/pause); the knob moves the
+        focus; the press goes to the service in a file."""
+        app = self.start(caps="show,controller,service")
+        self.controller.send(controller_state(1))
+        self.controller.send(controller_state(2, PUSH))
+        self.controller.send(controller_state(3))
+        def command(kind):  # logged, then written
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                path = self.tmp / "command"
+                if path.exists() and path.read_text().endswith(f" {kind}\n"):
+                    return path.read_text().split()
+                time.sleep(0.05)
+            self.fail(f"no {kind} written: {app.seen[-10:]}")
+
+        app.wait(r"button: play", timeout=8)
+        stamp, kind = command("play")
+        self.assertEqual(kind, "play")
+        self.assertLess(abs(int(stamp) - time.monotonic() * 1000), 5000)
+        self.controller.send(controller_state(4, 0, 1))  # the knob to the right: next
+        time.sleep(0.2)
+        self.controller.send(controller_state(5, PUSH, 1))
+        self.controller.send(controller_state(6, 0, 1))
+        app.wait(r"button: next", timeout=8)
+        command("next")
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
+
+    def test_the_language_setting_wins(self):
+        app = self.start(language="zh")
+        app.wait(r"language: zh \(the setting\)")
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
 
 
 class PackageTest(unittest.TestCase):

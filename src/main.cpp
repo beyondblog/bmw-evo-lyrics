@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "candidates.hpp"
+#include "control.hpp"
 #include "cluster.hpp"
 #include "lyrics.hpp"
 #include "most_port.hpp"
@@ -34,6 +35,7 @@
 #include "nbt/app/log.hpp"
 #include "nbt/ui/kit_text.hpp"
 #include "nbt/ui/surface.hpp"
+#include "nbt/ui/text.hpp"
 #include "nbt/ui/window.hpp"
 #include "player.hpp"
 #include "report.hpp"
@@ -115,6 +117,32 @@ void report_path(const nbt::app::Lifecycle& lifecycle, bool memory, char* out, s
   path_in(lifecycle, "report", out, size);
 }
 
+/* The screen's buttons for the service: "<stamp> <kind>", the stamp the
+ * screen's clock (ms), in memory on the head unit. */
+void command_path(const nbt::app::Lifecycle& lifecycle, char* out, size_t size) {
+#ifdef __QNXNTO__
+  (void)lifecycle;
+  snprintf(out, size, "/dev/shmem/nbt-lyrics-command");
+#else
+  path_in(lifecycle, "command", out, size);
+#endif
+}
+
+/* A small file written whole: a neighbour, then a rename. */
+void write_file(const char* path, const char* text) {
+  char next[320];
+  snprintf(next, sizeof(next), "%s.next", path);
+  const int fd = open(next, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) return;
+  const size_t size = strlen(text);
+  const bool ok = write(fd, text, size) == static_cast<ssize_t>(size);
+  close(fd);
+  if (ok)
+    (void)rename(next, path);
+  else
+    (void)unlink(next);
+}
+
 /* Written in place, in one write: a reader checks its end line. */
 bool write_in_place(const char* path, const char* text, size_t size) {
   const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -138,15 +166,32 @@ bool read_report(const nbt::app::Lifecycle& lifecycle, uint64_t now_ms, char* te
 /* A text for a report line: no tabs or line ends. */
 void field(char* out, size_t size, const char* text) { lyrics::copy_text(out, size, text); }
 
+/* Every MOST message to the text probe and to the media controls. */
+class Taps : public MostPort::Listener {
+ public:
+  Taps(sources::MostProbe* probe, control::Controller* control) : probe_(probe), control_(control) {}
+  void on_most(const cluster::Message& m, uint64_t now_ms) {
+    probe_->on_most(m, now_ms);
+    control_->on_most(m.src, m.dst, m.fblock, m.inst, m.fkt, m.op, m.data, m.len, now_ms);
+  }
+  void on_registry(const uint16_t* keys, const uint16_t* addresses, size_t count, uint64_t now_ms) {
+    probe_->on_registry(keys, addresses, count, now_ms);
+  }
+
+ private:
+  sources::MostProbe* probe_;
+  control::Controller* control_;
+};
+
 /* The work: the MOST channel, the cluster, the sources. */
 class Lyrics {
  public:
   Lyrics()
       : lifecycle_(NULL), have_most_(false), demo_(false), memory_(true), blank_when_empty_(true), max_cells_(18),
         filter_(cand::kAll), shown_index_(-1), fresh_(true), demo_at_(0),
-        demo_line_(0), reported_at_(0) {
+        demo_line_(0), reported_at_(0), command_at_(0), command_stamp_(0), taps_(&probe_, &control_) {
     value_[0] = piece_[0] = previous_[0] = published_[0] = published_art_[0] = 0;
-    published_song_ = 0;
+    published_song_ = published_presses_ = published_result_ = 0;
     motion_.pages = false;
     motion_.step_ms = 400;
     motion_.hold_start_ms = 1200;
@@ -164,6 +209,18 @@ class Lyrics {
     const char* art = getenv("LYRICS_ART_ROOTS");
     art_.init(&notes_, art && *art ? art : "/dev/shmem:/tmp:/var/tmp:/fs/tmpfs:/var");
     cds_.init(&table_, &notes_);
+    control_.init(&send_command, &control_note, this);
+    char path[300], text[512];
+    path_in(*lifecycle, "controls", path, sizeof(path));
+    if (read_file(path, text, sizeof(text))) {
+      control_.load(text);
+      for (char* p = text; *p; ++p)
+        if (*p == '\n') *p = ';';
+      notes_.add(now_ms, "controls kept: %s", text);
+    }
+    /* A press the screen made before this start is old. */
+    command_path(*lifecycle, path, sizeof(path));
+    (void)unlink(path);
     notes_.add(now_ms, "started: MOST %s, car data %s, caps %s", have_most_ ? "granted" : "NOT granted",
                cds_.on() ? "granted" : "not granted", lifecycle->bridge_caps());
     if (!have_most_) notes_.add(now_ms, "without the MOST channel nothing reaches the cluster");
@@ -212,10 +269,11 @@ class Lyrics {
   int fd() const { return port_.fd(); }
 
   void step(uint64_t now_ms) {
-    port_.pump(&engine_, &probe_, now_ms);
+    port_.pump(&engine_, &taps_, now_ms);
     probe_.tick(now_ms);
     pps_.tick(now_ms);
     art_.tick(pps_.song(), now_ms);
+    follow_controls(now_ms);
     cds_.tick(now_ms);
     /* The demo: lines that fit, and one that scrolls through once. */
     static const char* const kDemo[] = {"演示：第一句歌词", "Demo: a short line", "第三句比较长，看看仪表上的文字向左滚动",
@@ -261,6 +319,54 @@ class Lyrics {
 
   void stop() { engine_.blank(); }
 
+  /* A button pressed (on the screen; in this process when it works itself). */
+  void press(control::Kind kind, uint64_t now_ms) { control_.press(kind, now_ms); }
+
+  /* The screen's presses, what they did, what was learned. */
+  void follow_controls(uint64_t now_ms) {
+    if (!command_at_ || now_ms - command_at_ >= 50) {
+      command_at_ = now_ms;
+      char path[300], text[64];
+      command_path(*lifecycle_, path, sizeof(path));
+      if (read_file(path, text, sizeof(text))) {
+        char name[16] = "";
+        unsigned long long stamp = 0;
+        control::Kind kind;
+        if (sscanf(text, "%llu %15s", &stamp, name) == 2 && stamp != command_stamp_) {
+          command_stamp_ = stamp;
+          /* The same clock: a press older than 2 s is not done now. */
+          if (control::kind_from_name(name, &kind) && stamp + 2000 >= now_ms)
+            control_.press(kind, now_ms);
+        }
+      }
+    }
+    const music::Song& s = pps_.song();
+    control::State state;
+    state.present = s.present;
+    state.playing = music::playing(s);
+    state.paused = !strcmp(s.status, "Paused") || !strcmp(s.status, "Stopped");
+    char name[music::kText], artist[music::kText], both[2 * music::kText + 4];
+    music::names(s, name, sizeof(name), artist, sizeof(artist));
+    snprintf(both, sizeof(both), "%s|%s|%u", name, s.album, s.duration_ms);
+    state.song = music::hash(both);
+    state.elapsed_ms = music::position(s, now_ms);
+    control_.song(state, now_ms);
+    if (control_.take_changed()) {
+      char path[300], text[512];
+      control_.save(text, sizeof(text));
+      path_in(*lifecycle_, "controls", path, sizeof(path));
+      nbt::app::Lifecycle::Beat beat(*lifecycle_);
+      write_file(path, text);
+    }
+  }
+
+  static bool send_command(void* context, uint8_t fblock, uint8_t inst, const control::Command& c) {
+    return static_cast<Lyrics*>(context)->port_.query(fblock, inst, c.fkt, c.op, c.data, c.len);
+  }
+  static void control_note(void* context, const char* line) {
+    static_cast<Lyrics*>(context)->notes_.add(nbt::app::monotonic_ms(), "%s", line);
+  }
+
   /* The report for the screen: tab-separated lines, "E" at the end. */
   size_t report(char* out, size_t size, uint64_t now_ms) const {
     size_t at = 0;
@@ -291,6 +397,9 @@ class Lyrics {
         out + at, size - at, "M\t%d\t%s\t%u\t%llu\t%u\t%u\t%u\t%d\t%s\t%s\t%s\t%s\t%s\n", song.present ? 1 : 0,
         song.status[0] ? song.status : "-", song.elapsed_ms, static_cast<unsigned long long>(song.elapsed_at_ms),
         song.duration_ms, song.artwork_id, song.artwork_size, music::lyrics_on(song) ? 1 : 0, art, name, artist, album, app));
+    at += static_cast<size_t>(snprintf(out + at, size - at, "K\t%u\t%s\t%s\t%d\n", control_.presses(),
+                                       control::kind_name(control_.last_kind()),
+                                       control::result_name(control_.last_result()), control_.has_player() ? 1 : 0));
     at += static_cast<size_t>(snprintf(out + at, size - at, "E\n"));
     return at < size ? at : size - 1;
   }
@@ -301,13 +410,16 @@ class Lyrics {
     /* At once (but not more than about 7 times a second) when the line, the
      * song or its artwork changed: the screen follows the lyrics. */
     const bool news = strcmp(published_, value_) != 0 || published_song_ != pps_.song_version() ||
-                      strcmp(published_art_, art_.path()) != 0;
+                      strcmp(published_art_, art_.path()) != 0 || published_presses_ != control_.presses() ||
+                      published_result_ != static_cast<uint32_t>(control_.last_result());
     const uint64_t every = news ? 150u : memory_ ? 1000u : 5000u;
     if (reported_at_ && now_ms - reported_at_ < every) return;
     reported_at_ = now_ms;
     lyrics::copy_text(published_, sizeof(published_), value_);
     lyrics::copy_text(published_art_, sizeof(published_art_), art_.path());
     published_song_ = pps_.song_version();
+    published_presses_ = control_.presses();
+    published_result_ = static_cast<uint32_t>(control_.last_result());
     static char text[kReportMax];
     const size_t size = report(text, sizeof(text), now_ms);
     char path[300];
@@ -345,6 +457,7 @@ class Lyrics {
   sources::PpsWatcher pps_;
   sources::ArtworkFinder art_;
   sources::CdsWatcher cds_;
+  control::Controller control_;
   bool have_most_, demo_, memory_, blank_when_empty_;
   size_t max_cells_;
   lyrics::Motion motion_;
@@ -357,8 +470,24 @@ class Lyrics {
   bool fresh_;
   uint64_t demo_at_;
   unsigned demo_line_;
-  uint64_t reported_at_;
+  uint64_t reported_at_, command_at_;
+  unsigned long long command_stamp_;
+  uint32_t published_presses_, published_result_;
+  Taps taps_;
 };
+
+/* The language shown: the setting's, or with "auto" NBT Manager's (iDrive's
+ * when the manager's is Automatic). True when it changed. */
+bool apply_language(const nbt::app::Lifecycle& lifecycle) {
+  const char* chosen = lifecycle.settings().get("language", "auto");
+  const bool automatic = !*chosen || !strcmp(chosen, "auto");
+  const char* code = automatic ? lifecycle.language() : chosen;
+  const nbt::ui::Language language = nbt::ui::language_from_code(code);
+  if (language == nbt::ui::language()) return false;
+  nbt::ui::set_language(language);
+  nbt::app::log_info("language: %s (%s)", nbt::ui::language_code(language), automatic ? "iDrive's" : "the setting");
+  return true;
+}
 
 /* The background service: no screen, no input. */
 int run_service(nbt::app::Lifecycle& lifecycle) {
@@ -417,6 +546,8 @@ int main(int argc, char** argv) {
                      own ? ", working from the screen process" : "");
   if (!lifecycle.send_ready()) return 1;
 
+  (void)apply_language(lifecycle);
+
   /* The music page: LVGL objects of our own, changed in place. */
   player::Player& music_page = *new player::Player;
   music_page.load_fonts(getenv("NBT_ASSETS_DIR"));
@@ -429,16 +560,30 @@ int main(int argc, char** argv) {
   uint64_t read_at = 0, latest_at = 0, started_at = nbt::app::monotonic_ms();
   char status[64] = "Waiting";
   char last_line[report::kText] = "";
-  bool have = false;
+  bool have = false, rebuild = false;
   unsigned next_ms = 100;
   while (!lifecycle.stopping()) {
     const uint64_t now = nbt::app::monotonic_ms();
     window.poll(now);
     for (nbt::ui::NavEvent event; window.next(now, &event);) {
-      const nbt::ui::Action action = window.handle(page, event);
-      if (action.kind == nbt::ui::Action::kQuit) {
-        nbt::app::log_info("BACK held: closing");
+      /* BACK leaves (tapped or held); the rest goes to the buttons. */
+      if (event.key == nbt::ui::kNavBack || event.key == nbt::ui::kNavQuit) {
+        nbt::app::log_info("BACK: closing");
         lifecycle.request_stop();
+        continue;
+      }
+      control::Kind kind;
+      if (music_page.input(event, have ? &latest : NULL, now, &kind)) {
+        nbt::app::log_info("button: %s", control::kind_name(kind));
+        if (own) {
+          app.press(kind, now);
+        } else {
+          char path[300], text[48];
+          command_path(lifecycle, path, sizeof(path));
+          snprintf(text, sizeof(text), "%llu %s\n", static_cast<unsigned long long>(now), control::kind_name(kind));
+          write_file(path, text);
+        }
+        read_at = 0; /* the report at once */
       }
     }
     if (own) app.step(now);
@@ -470,12 +615,16 @@ int main(int argc, char** argv) {
     bool changed = false;
     lifecycle.tick(now, status, &changed);
     if (changed && own) app.apply_settings(now);
-    if (changed) nbt::app::log_set_debug(!strcmp(lifecycle.settings().get("debug_log", "off"), "on"));
+    if (changed) {
+      nbt::app::log_set_debug(!strcmp(lifecycle.settings().get("debug_log", "off"), "on"));
+      if (apply_language(lifecycle)) rebuild = true;
+    }
     (void)lifecycle.consume_show_requested();
 
     bool rebound = false;
     if (surface.bind(window.frame(), false, &rebound)) {
-      if (rebound || !music_page.built()) music_page.build(surface.screen(), window.width(), window.height());
+      if (rebound || rebuild || !music_page.built()) music_page.build(surface.screen(), window.width(), window.height());
+      rebuild = false;
       next_ms = music_page.update(have ? &latest : NULL, !have && now - started_at > 12000, now);
       window.show(surface);
     }

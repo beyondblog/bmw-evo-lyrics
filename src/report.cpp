@@ -66,6 +66,11 @@ bool parse(char* text, uint64_t now_ms, Report* r) {
       put(r->artist, sizeof(r->artist), f[11]);
       put(r->album, sizeof(r->album), f[12]);
       put(r->app, sizeof(r->app), f[13]);
+    } else if (!strcmp(f[0], "K") && n >= 5) {
+      r->presses = number(f[1]);
+      put(r->control, sizeof(r->control), f[2]);
+      put(r->result, sizeof(r->result), f[3]);
+      r->player = atoi(f[4]) != 0;
     } else if (!strcmp(f[0], "E")) {
       ended = true;
       break;

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """The desktop build as NBT Manager starts it: the health check without a
 window, a user launch under Xvfb with the iDrive controller's socket (the
-screen's tabs and the choice of a source); the signed package's declaration;
+music page from the service's report); the signed package's declaration;
 the notices being current."""
 
 import os
@@ -25,6 +25,18 @@ SDK_DIR = Path(os.environ.get("NBT_SDK_DIR", ROOT.parent / "sdk"))
 FORM = os.environ.get("NBT_APP_FORM", "native")  # the Makefile's FORM
 
 PUSH, BACK = 1 << 0, 1 << 2  # the SDK's nbt/controller_wire.h
+
+
+def png(width, height):
+    """A small RGB PNG: a gradient."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes(c for x in range(width) for c in (x * 6, y * 8, 200)) for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
 def controller_state(sequence, keys=0, rotation=0):
@@ -126,7 +138,7 @@ class UserLaunchTest(unittest.TestCase):
         self.x.wait(timeout=5)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def start(self, caps="show,controller", **settings):
+    def start(self, caps="show,controller", assets=None, **settings):
         env = {
             "NBT_LAUNCH": "user", "DISPLAY": self.display, "LIBGL_ALWAYS_SOFTWARE": "1",
             "NBT_NO_AUDIO": "1", "NBT_DATA_DIR": str(self.tmp),
@@ -134,6 +146,8 @@ class UserLaunchTest(unittest.TestCase):
             "NBT_CONTROLLER_FD": str(self.controller_app.fileno()),
         }
         env.update({"NBT_SETTING_" + k.upper(): v for k, v in settings.items()})
+        if assets:
+            env["NBT_ASSETS_DIR"] = assets
         app = App(env, pass_fds=(self.controller_app.fileno(),))
         self.addCleanup(lambda: app.proc.poll() is None and app.proc.kill())
         app.wait(r"ready, 1280x480, caps " + caps)
@@ -145,57 +159,46 @@ class UserLaunchTest(unittest.TestCase):
         self.assertIsNone(app.proc.poll())
         self.assertEqual(app.stop(), 0, app.seen[-20:])
 
-    def test_the_screen_shows_the_services_report_and_chooses_a_source(self):
-        """With a service (caps service): the screen reads its report, and a
-        push on a source in the Sources tab writes the choice for it."""
+    def test_the_music_page_shows_the_services_report(self):
+        """With a service (caps service): the screen reads its report every
+        moment, draws the lyrics with the package's font files and the
+        song's artwork (a PNG here)."""
+        cover = self.tmp / "cover.png"
+        cover.write_bytes(png(40, 30))
         now_ms = int(time.monotonic() * 1000)
         report = (f"R\t{now_ms + 100000}\tshowing\tplane\t257\t10\t10\t0\t0\t0\t3\t1\t42\t7\t1\t1f:221x158\n"
-                  "S\tpps /pps/iap2/nowplaying#title\tauto\t第一句歌词\t第一句歌词\n"
-                  "C\tpps /pps/iap2/nowplaying#title\tPPS\t130\t4\t1\t第一句歌词\n"
-                  "C\tmost 24.53.CE4 #1\tMOST\t95\t2\t3\tAnother text\n"
-                  "N\t00:01 started\nN\t00:02 PPS /pps/iap2/nowplaying#title: '第一句歌词'\nE\n")
-        app = self.start(caps="show,controller,service")
+                  "S\tpps /pps/iap2/nowplaying#MediaItemTitle\tauto\t第一句歌词\t第一句歌词\t\n"
+                  f"M\t1\tPlaying\t1000\t{now_ms}\t200000\t164\t{cover.stat().st_size}\t1\t{cover}\t"
+                  "我想，我想\t洪启\t一个人的旅行\t波点音乐\n"
+                  "E\n")
+        app = self.start(caps="show,controller,service", assets=str(ROOT / "assets"), debug_log="on")
+        app.wait(r"fonts: \S+ regular \d+ bytes, bold \d+ bytes")
+        app.wait(r"fonts: Noto Sans SC \(any character\)")
         # The report's stamp is the service's clock: write it as the screen's now.
         stop = time.monotonic() + 10
         while time.monotonic() < stop:
             stamp = int(time.monotonic() * 1000)
             (self.tmp / "report").write_text(report.replace(str(now_ms + 100000), str(stamp)))
             try:
-                app.wait(r"report read: 2 sources", timeout=0.6)
+                app.wait(r"report read: cluster showing, song yes", timeout=0.6)
                 break
             except AssertionError:
                 pass
         else:
             self.fail(app.seen[-20:])
-        seq = [1]
+        app.wait(r"artwork: " + re.escape(str(cover)) + r", 40x30, shown")
+        # The next line, within a moment.
+        stamp = int(time.monotonic() * 1000)
+        (self.tmp / "report").write_text(report.replace(str(now_ms + 100000), str(stamp))
+                                         .replace("第一句歌词\t第一句歌词\t", "第二句\t第二句\t第一句歌词"))
+        app.wait(r"screen line: '第二句'", timeout=2)
+        self.assertEqual(app.stop(), 0, app.seen[-20:])
 
-        def press(keys=0, rotation=0):
-            seq[0] += 1
-            self.controller.send(controller_state(seq[0], keys, rotation))
-            time.sleep(0.15)
-            seq[0] += 1
-            self.controller.send(controller_state(seq[0], 0, rotation))
-            time.sleep(0.3)
-
-        def keep_fresh():
-            stamp = int(time.monotonic() * 1000)
-            (self.tmp / "report").write_text(report.replace(str(now_ms + 100000), str(stamp)))
-
-        self.controller.send(controller_state(1))
-        keep_fresh()
-        press(PUSH)  # the tabs' slot: the next tab, Sources
-        keep_fresh()
-        press(0, 1)  # the knob: from Automatic to the first source
-        keep_fresh()
-        press(PUSH, 1)
-        app.wait(r"the driver chose the source pps /pps/iap2/nowplaying#title", timeout=5)
-        self.assertEqual((self.tmp / "choice").read_text(), "pps /pps/iap2/nowplaying#title\n")
-        keep_fresh()
-        press(0, 0)  # back to Automatic
-        keep_fresh()
-        press(PUSH, 0)
-        app.wait(r"the driver chose the source automatic", timeout=5)
-        self.assertEqual((self.tmp / "choice").read_text(), "\n")
+    def test_without_a_report_or_assets_it_waits(self):
+        app = self.start(caps="show,controller,service")
+        app.wait(r"fonts: no assets folder, the built-in characters only")
+        app.wait(r"fonts: built in \(common characters\)")
+        time.sleep(0.5)
         self.assertEqual(app.stop(), 0, app.seen[-20:])
 
     def test_a_long_back_hold_quits(self):

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "lyrics.hpp"
+#include "nbt/app/clock.hpp"
 #include "nbt/app/log.hpp"
 
 namespace sources {
@@ -169,8 +170,48 @@ void MostProbe::tick(uint64_t now_ms) {
 
 PpsWatcher::PpsWatcher()
     : table_(NULL), notes_(NULL), enabled_(true), scanned_(false), scanned_at_(0), read_at_(0), count_(0), watched_count_(0),
-      listed_(0), read_failures_(0) {
+      listed_(0), read_failures_(0), song_version_(0) {
   roots_[0] = 0;
+  song_path_[0] = 0;
+  music::clear(&song_);
+}
+
+/* iAP2's song. Two nowplaying objects (wired and wireless CarPlay): the one
+ * that plays is followed. */
+void PpsWatcher::read_song(const char* path, const lyrics::Attr* attrs, size_t n, uint64_t now_ms) {
+  const bool same = !strcmp(path, song_path_);
+  static music::Song next;
+  if (same)
+    next = song_;
+  else
+    music::clear(&next);
+  bool changed = false;
+  for (size_t i = 0; i < n; ++i) changed = music::apply(&next, attrs[i].name, attrs[i].value, now_ms) || changed;
+  if (!same && song_path_[0] && !music::playing(next)) return;
+  if (!same) {
+    lyrics::copy_text(song_path_, sizeof(song_path_), path);
+    notes_->add(now_ms, "the song is read from %s", path);
+    changed = true;
+  }
+  const bool was = song_.present;
+  song_ = next;
+  if (!changed) return;
+  ++song_version_;
+  char name[music::kText], artist[music::kText], at[16], length[16];
+  music::names(song_, name, sizeof(name), artist, sizeof(artist));
+  /* Logged when more than the lyric line changed. */
+  static char logged[2 * music::kText + 300];
+  char now[sizeof(logged)];
+  snprintf(now, sizeof(now), "%s|%s|%s|%s|%u|%u|%u|%d", name, artist, song_.album, song_.status, song_.duration_ms,
+           song_.artwork_id, song_.artwork_size, music::lyrics_on(song_) ? 1 : 0);
+  if (!strcmp(now, logged) || !strcmp(now, "|||||0|0|0|0")) return; /* the same, or nothing of iAP2's */
+  memcpy(logged, now, sizeof(logged));
+  music::clock_text(song_.elapsed_ms, at, sizeof(at));
+  music::clock_text(song_.duration_ms, length, sizeof(length));
+  nbt::app::log_info("song%s: '%s' by '%s', album '%s', %s, %s of %s, app '%s', artwork %u (%u bytes), lyrics %s: '%s'",
+                     was ? "" : " (first)", name, artist, song_.album, song_.status[0] ? song_.status : "-", at, length,
+                     song_.app, song_.artwork_id, song_.artwork_size, music::lyrics_on(song_) ? "on" : "off",
+                     song_.title);
 }
 
 void PpsWatcher::init(cand::Table* table, Notes* notes, const char* roots) {
@@ -272,6 +313,8 @@ void PpsWatcher::read_object(size_t index, uint64_t now_ms, bool first) {
   static lyrics::Attr attrs[48];
   char object[64];
   const size_t n = lyrics::parse_pps(text, object, sizeof(object), attrs, 48);
+  const size_t len = strlen(path);
+  if (len >= 11 && !strcmp(path + len - 11, "/nowplaying")) read_song(path, attrs, n, now_ms);
   for (size_t i = 0; i < n; ++i) {
     const lyrics::Attr& a = attrs[i];
     char key[cand::kKey];
@@ -306,6 +349,121 @@ void PpsWatcher::read_object(size_t index, uint64_t now_ms, bool first) {
     else if (r == 1)
       notes_->add(now_ms, "PPS %s#%s: '%s'", path, a.name, a.value);
   }
+}
+
+ArtworkFinder::ArtworkFinder()
+    : notes_(NULL), id_(0), size_(0), tries_(0), tried_at_(0), listed_(false), entries_(0), images_(0), newest_(0) {
+  roots_[0] = path_[0] = found_dir_[0] = best_[0] = 0;
+}
+
+void ArtworkFinder::init(Notes* notes, const char* roots) {
+  notes_ = notes;
+  snprintf(roots_, sizeof(roots_), "%s", roots);
+}
+
+void ArtworkFinder::walk(const char* dir, int depth, uint32_t size, uint64_t now_ms) {
+  if (depth > 5 || entries_ >= 6000) return;
+  DIR* d = opendir(dir);
+  if (!d) {
+    if (depth == 0 && !listed_) notes_->add(now_ms, "artwork: %s cannot be listed (%s)", dir, strerror(errno));
+    return;
+  }
+  for (struct dirent* e = readdir(d); e && entries_ < 6000; e = readdir(d)) {
+    if (e->d_name[0] == '.') continue;
+    char path[kPath];
+    const int n = snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) continue;
+    if (!strcmp(path, "/var/pps") || !strncmp(path, "/dev/shmem/nbt-", 15)) continue;
+    struct stat st;
+    if (lstat(path, &st) != 0) continue;
+    ++entries_;
+    if (S_ISDIR(st.st_mode)) {
+      walk(path, depth + 1, size, now_ms);
+      continue;
+    }
+    if (!S_ISREG(st.st_mode)) continue;
+    /* The first search also lists the image files it passes. */
+    if (!listed_ && images_ < 16 &&
+        lyrics::contains_any(e->d_name, ".jpg|.jpeg|.png|.bmp|.JPG|.PNG|artwork|cover|album|Artwork|Cover")) {
+      ++images_;
+      nbt::app::log_info("artwork: an image file %s, %ld bytes", path, static_cast<long>(st.st_size));
+    }
+    if (static_cast<uint32_t>(st.st_size) != size) continue;
+    nbt::app::log_info("artwork: %s has the size, %ld bytes", path, static_cast<long>(st.st_size));
+    const uint64_t when = static_cast<uint64_t>(st.st_mtime);
+    if (!best_[0] || when >= newest_) {
+      newest_ = when;
+      lyrics::copy_text(best_, sizeof(best_), path);
+    }
+  }
+  closedir(d);
+}
+
+void ArtworkFinder::search(uint32_t size, bool everywhere, uint64_t now_ms) {
+  const uint64_t started = nbt::app::monotonic_ms();
+  entries_ = images_ = 0;
+  newest_ = 0;
+  best_[0] = 0;
+  if (found_dir_[0]) walk(found_dir_, 4, size, now_ms); /* that folder alone first */
+  if (!best_[0] && everywhere) {
+    const char* p = roots_;
+    while (*p) {
+      const char* colon = strchr(p, ':');
+      const size_t n = colon ? static_cast<size_t>(colon - p) : strlen(p);
+      if (n && n < 200) {
+        char root[200];
+        memcpy(root, p, n);
+        root[n] = 0;
+        walk(root, 0, size, now_ms);
+      }
+      if (!colon) break;
+      p = colon + 1;
+    }
+  }
+  listed_ = true;
+  const unsigned ms = static_cast<unsigned>(nbt::app::monotonic_ms() - started);
+  if (!best_[0]) {
+    path_[0] = 0;
+    notes_->add(now_ms, "artwork %u (%u bytes): no file of that size (%u entries, %u ms)", id_, size, entries_, ms);
+    return;
+  }
+  /* What it is: its first bytes. */
+  unsigned char head[4] = {0, 0, 0, 0};
+  const int fd = open(best_, O_RDONLY);
+  if (fd >= 0) {
+    if (read(fd, head, sizeof(head)) < 2) head[0] = 0;
+    close(fd);
+  }
+  const char* kind = head[0] == 0xFF && head[1] == 0xD8 ? "JPEG"
+                     : head[0] == 0x89 && head[1] == 'P' ? "PNG"
+                     : head[0] == 'B' && head[1] == 'M' ? "BMP"
+                                                        : "unknown";
+  lyrics::copy_text(path_, sizeof(path_), best_);
+  char* slash = strrchr(best_, '/');
+  if (slash) {
+    *slash = 0;
+    lyrics::copy_text(found_dir_, sizeof(found_dir_), best_);
+  }
+  notes_->add(now_ms, "artwork %u: %s (%s, %02x %02x %02x %02x; %u entries, %u ms)", id_, path_, kind, head[0], head[1],
+              head[2], head[3], entries_, ms);
+}
+
+void ArtworkFinder::tick(const music::Song& song, uint64_t now_ms) {
+  if (!song.artwork_size) return;
+  if (song.artwork_id != id_ || song.artwork_size != size_) {
+    id_ = song.artwork_id;
+    size_ = song.artwork_size;
+    tries_ = 0;
+    tried_at_ = 0;
+    path_[0] = 0;
+  }
+  if (path_[0] || tries_ >= 3) return;
+  /* The file may come after its number: again after 2 s and 10 s. */
+  static const unsigned kAfterMs[] = {0, 2000, 10000};
+  if (tries_ && now_ms - tried_at_ < kAfterMs[tries_]) return;
+  tried_at_ = now_ms;
+  ++tries_;
+  search(size_, true, now_ms);
 }
 
 void PpsWatcher::tick(uint64_t now_ms) {

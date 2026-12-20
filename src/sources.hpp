@@ -21,6 +21,8 @@
 #include <string.h>
 
 #include "candidates.hpp"
+#include "lyrics.hpp"
+#include "music.hpp"
 #include "most_port.hpp"
 #include "nbt/app/car_data.hpp"
 
@@ -96,8 +98,14 @@ class PpsWatcher {
   void tick(uint64_t now_ms);
   size_t objects() const { return count_; }
   size_t watched() const { return watched_count_; }
+  /* The song of iAP2's "nowplaying" (the one playing, when there are two);
+   * its version counts the changes of its texts, state and artwork. */
+  const music::Song& song() const { return song_; }
+  uint32_t song_version() const { return song_version_; }
 
  private:
+  void read_song(const char* path, const lyrics::Attr* attrs, size_t n, uint64_t now_ms);
+
   void scan(uint64_t now_ms);
   void walk(const char* dir, int depth, uint64_t now_ms);
   void read_object(size_t index, uint64_t now_ms, bool first);
@@ -113,6 +121,40 @@ class PpsWatcher {
   size_t watched_count_;
   unsigned listed_;
   uint32_t read_failures_;
+  music::Song song_;
+  char song_path_[kPath];
+  uint32_t song_version_;
+};
+
+/* The song's artwork: iAP2 publishes only its transfer's number and size,
+ * not where it put the file. Each time those change, the folders where a
+ * program keeps such files (LYRICS_ART_ROOTS, else /dev/shmem, /tmp,
+ * /var/tmp, /fs/tmpfs, /var) are searched for a file of exactly that size;
+ * where one was found is searched first the next time. All of it logged. */
+class ArtworkFinder {
+ public:
+  enum { kPath = 256 };
+  ArtworkFinder();
+  void init(Notes* notes, const char* roots);
+  void tick(const music::Song& song, uint64_t now_ms);
+  /* The file found for the song's artwork; "" when none. */
+  const char* path() const { return path_; }
+
+ private:
+  void search(uint32_t size, bool everywhere, uint64_t now_ms);
+  void walk(const char* dir, int depth, uint32_t size, uint64_t now_ms);
+
+  Notes* notes_;
+  char roots_[256];
+  char path_[kPath], found_dir_[kPath];
+  uint32_t id_, size_;     /* the artwork searched for */
+  unsigned tries_;
+  uint64_t tried_at_;
+  bool listed_;            /* the first search lists image files too */
+  /* One search's state. */
+  unsigned entries_, images_;
+  uint64_t newest_;
+  char best_[kPath];
 };
 
 /* Car data: the entertainment properties the package names. */

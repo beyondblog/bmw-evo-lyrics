@@ -10,9 +10,9 @@
  *
  * The package's background service does the work, so the text stays while
  * iDrive shows something else and comes with the car (NBT Manager: Start
- * with the car on). The application's screen shows what the service sees:
- * the cluster's state, every text found (to choose the one shown) and the
- * events. Under a manager without services the screen process works itself,
+ * with the car on). The application's screen is a music page (src/player.hpp):
+ * the song, its artwork, the lyrics as they come, its progress and a
+ * waveform, from the service's report. Under a manager without services the screen process works itself,
  * while it is open. */
 #include <errno.h>
 #include <fcntl.h>
@@ -28,11 +28,15 @@
 #include "cluster.hpp"
 #include "lyrics.hpp"
 #include "most_port.hpp"
+#include "music.hpp"
 #include "nbt/app/clock.hpp"
 #include "nbt/app/lifecycle.hpp"
 #include "nbt/app/log.hpp"
 #include "nbt/ui/kit_text.hpp"
+#include "nbt/ui/surface.hpp"
 #include "nbt/ui/window.hpp"
+#include "player.hpp"
+#include "report.hpp"
 #include "sources.hpp"
 #include "text.hpp"
 
@@ -68,7 +72,6 @@ const nbt_ui_font_set kFonts = {
 namespace {
 
 const size_t kReportMax = 32768;
-const size_t kReportCandidates = 40;
 
 void engine_log(void*, bool debug, const char* line) {
   if (debug)
@@ -80,21 +83,6 @@ void engine_log(void*, bool debug, const char* line) {
 void path_in(const nbt::app::Lifecycle& lifecycle, const char* name, char* out, size_t size) {
   const char* dir = lifecycle.data_dir();
   snprintf(out, size, "%s/%s", *dir ? dir : ".", name);
-}
-
-/* A small file written whole: a neighbour, then a rename. */
-void write_file(const char* path, const char* text) {
-  char next[320];
-  snprintf(next, sizeof(next), "%s.next", path);
-  const int fd = open(next, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (fd < 0) return;
-  const size_t size = strlen(text);
-  const bool ok = write(fd, text, size) == static_cast<ssize_t>(size);
-  close(fd);
-  if (ok)
-    (void)rename(next, path);
-  else
-    (void)unlink(next);
 }
 
 /* Up to size-1 bytes; false when absent or empty. */
@@ -136,18 +124,19 @@ bool write_in_place(const char* path, const char* text, size_t size) {
   return ok;
 }
 
+/* The service's latest report: in memory, else in the data folder. */
+bool read_report(const nbt::app::Lifecycle& lifecycle, uint64_t now_ms, char* text, size_t size, report::Report* r) {
+  for (int memory = 1; memory >= 0; --memory) {
+    char path[300];
+    report_path(lifecycle, memory != 0, path, sizeof(path));
+    if (!read_file(path, text, size)) continue;
+    if (report::parse(text, now_ms, r)) return true;
+  }
+  return false;
+}
+
 /* A text for a report line: no tabs or line ends. */
 void field(char* out, size_t size, const char* text) { lyrics::copy_text(out, size, text); }
-
-const char* source_tag(uint8_t source) {
-  switch (source) {
-    case cand::kMost: return "MOST";
-    case cand::kPps: return "PPS";
-    case cand::kCds: return "CDS";
-    case cand::kDemo: return "DEMO";
-  }
-  return "?";
-}
 
 /* The work: the MOST channel, the cluster, the sources. */
 class Lyrics {
@@ -155,8 +144,9 @@ class Lyrics {
   Lyrics()
       : lifecycle_(NULL), have_most_(false), demo_(false), memory_(true), blank_when_empty_(true), max_cells_(18),
         filter_(cand::kAll), shown_index_(-1), fresh_(true), demo_at_(0),
-        demo_line_(0), reported_at_(0), choice_at_(0) {
-    chosen_[0] = value_[0] = piece_[0] = 0;
+        demo_line_(0), reported_at_(0) {
+    value_[0] = piece_[0] = previous_[0] = published_[0] = published_art_[0] = 0;
+    published_song_ = 0;
     motion_.pages = false;
     motion_.step_ms = 400;
     motion_.hold_start_ms = 1200;
@@ -171,12 +161,17 @@ class Lyrics {
     probe_.init(&table_, &notes_, &port_);
     const char* roots = getenv("LYRICS_PPS_ROOTS");
     pps_.init(&table_, &notes_, roots && *roots ? roots : "/pps:/var/pps");
+    const char* art = getenv("LYRICS_ART_ROOTS");
+    art_.init(&notes_, art && *art ? art : "/dev/shmem:/tmp:/var/tmp:/fs/tmpfs:/var");
     cds_.init(&table_, &notes_);
     notes_.add(now_ms, "started: MOST %s, car data %s, caps %s", have_most_ ? "granted" : "NOT granted",
                cds_.on() ? "granted" : "not granted", lifecycle->bridge_caps());
     if (!have_most_) notes_.add(now_ms, "without the MOST channel nothing reaches the cluster");
     apply_settings(now_ms);
-    read_choice(now_ms, true);
+    /* 0.2's screen let the driver pin a source: that choice is gone. */
+    char choice[300];
+    path_in(*lifecycle, "choice", choice, sizeof(choice));
+    if (unlink(choice) == 0) notes_.add(now_ms, "the source pinned by 0.2 is forgotten: automatic");
   }
 
   void apply_settings(uint64_t now_ms) {
@@ -216,38 +211,12 @@ class Lyrics {
 
   int fd() const { return port_.fd(); }
 
-  /* The driver's choice, from the screen (a file in the data folder): a
-   * candidate's key, or empty for the automatic choice. */
-  void read_choice(uint64_t now_ms, bool force) {
-    if (!force && now_ms - choice_at_ < 1000) return;
-    choice_at_ = now_ms;
-    char path[300], text[cand::kKey + 4];
-    path_in(*lifecycle_, "choice", path, sizeof(path));
-    if (!read_file(path, text, sizeof(text))) text[0] = 0;
-    char* nl = strchr(text, '\n');
-    if (nl) *nl = 0;
-    if (strcmp(text, chosen_) != 0) {
-      lyrics::copy_text(chosen_, sizeof(chosen_), text);
-      notes_.add(now_ms, "source chosen: %s", chosen_[0] ? chosen_ : "automatic");
-    }
-  }
-
-  void choose(const char* key, uint64_t now_ms) {
-    char path[300];
-    path_in(*lifecycle_, "choice", path, sizeof(path));
-    char text[cand::kKey + 2];
-    snprintf(text, sizeof(text), "%s\n", key);
-    nbt::app::Lifecycle::Beat beat(*lifecycle_);
-    write_file(path, text);
-    read_choice(now_ms, true);
-  }
-
   void step(uint64_t now_ms) {
     port_.pump(&engine_, &probe_, now_ms);
     probe_.tick(now_ms);
     pps_.tick(now_ms);
+    art_.tick(pps_.song(), now_ms);
     cds_.tick(now_ms);
-    read_choice(now_ms, false);
     /* The demo: lines that fit, and one that scrolls through once. */
     static const char* const kDemo[] = {"演示：第一句歌词", "Demo: a short line", "第三句比较长，看看仪表上的文字向左滚动",
                                         "♪ 间奏 ♪"};
@@ -266,16 +235,17 @@ class Lyrics {
   /* The chosen text on the cluster: all of it when it fits the field, else
    * moving to the left a character at a time (or in pages). */
   void show(uint64_t now_ms) {
-    const int i = table_.choose(chosen_, filter_, now_ms);
+    const int i = table_.choose("", filter_, now_ms);
     const char* value = i >= 0 ? table_.at(static_cast<size_t>(i)).value : "";
     if (i != shown_index_) {
       shown_index_ = i;
       if (i >= 0)
-        notes_.add(now_ms, "showing source %s%s", table_.at(static_cast<size_t>(i)).key, chosen_[0] ? "" : " (automatic)");
+        notes_.add(now_ms, "showing source %s (automatic)", table_.at(static_cast<size_t>(i)).key);
     }
     if (!value[0] && !blank_when_empty_ && value_[0]) return; /* the last text stays */
     if (fresh_ || strcmp(value, value_) != 0) {
       fresh_ = false;
+      if (value_[0] && strcmp(value, value_) != 0) lyrics::copy_text(previous_, sizeof(previous_), value_);
       lyrics::copy_text(value_, sizeof(value_), value);
       scroller_.set(value_, max_cells_, motion_, now_ms);
       if (value_[0])
@@ -303,25 +273,24 @@ class Lyrics {
         engine_.layout() == cluster::kLayoutPlane ? "plane" : engine_.layout() == cluster::kLayoutClassic ? "classic" : "-",
         engine_.terminal(), c.sent, c.answered, c.refused, c.timeouts, c.yields, c.texts, engine_.utf16_ok() ? 1 : 0,
         probe_.messages(), static_cast<unsigned>(pps_.objects()), cds_.on() ? 1 : 0, sizes));
-    char key[cand::kKey], value[cand::kValue], piece[cand::kValue];
+    char key[cand::kKey], value[cand::kValue], piece[cand::kValue], previous[cand::kValue];
     field(key, sizeof(key), shown_index_ >= 0 ? table_.at(static_cast<size_t>(shown_index_)).key : "");
     field(value, sizeof(value), value_);
     field(piece, sizeof(piece), engine_.state() == cluster::kShowing ? piece_ : "");
-    at += static_cast<size_t>(snprintf(out + at, size - at, "S\t%s\t%s\t%s\t%s\n", key, chosen_[0] ? "chosen" : "auto", piece, value));
-    size_t order[kReportCandidates];
-    const size_t n = table_.ordered(order, kReportCandidates);
-    for (size_t k = 0; k < n && at + 600 < size; ++k) {
-      const cand::Candidate& cd = table_.at(order[k]);
-      field(key, sizeof(key), cd.key);
-      field(value, sizeof(value), cd.value);
-      at += static_cast<size_t>(snprintf(out + at, size - at, "C\t%s\t%s\t%d\t%u\t%u\t%s\n", key, source_tag(cd.source),
-                                         cd.score, cd.changes, static_cast<unsigned>((now_ms - cd.changed_ms) / 1000), value));
-    }
-    for (size_t k = 0; k < notes_.count() && at + 300 < size; ++k) {
-      char line[sources::Notes::kLine];
-      field(line, sizeof(line), notes_.line(k));
-      at += static_cast<size_t>(snprintf(out + at, size - at, "N\t%s\n", line));
-    }
+    field(previous, sizeof(previous), previous_);
+    at += static_cast<size_t>(snprintf(out + at, size - at, "S\t%s\t%s\t%s\t%s\t%s\n", key, "auto",
+                                       piece, value, previous));
+    /* The song, for the screen's music page. */
+    const music::Song& song = pps_.song();
+    char name[music::kText], artist[music::kText], album[music::kText], app[64], art[sources::ArtworkFinder::kPath];
+    music::names(song, name, sizeof(name), artist, sizeof(artist));
+    field(album, sizeof(album), song.album);
+    field(app, sizeof(app), song.app);
+    field(art, sizeof(art), art_.path());
+    at += static_cast<size_t>(snprintf(
+        out + at, size - at, "M\t%d\t%s\t%u\t%llu\t%u\t%u\t%u\t%d\t%s\t%s\t%s\t%s\t%s\n", song.present ? 1 : 0,
+        song.status[0] ? song.status : "-", song.elapsed_ms, static_cast<unsigned long long>(song.elapsed_at_ms),
+        song.duration_ms, song.artwork_id, song.artwork_size, music::lyrics_on(song) ? 1 : 0, art, name, artist, album, app));
     at += static_cast<size_t>(snprintf(out + at, size - at, "E\n"));
     return at < size ? at : size - 1;
   }
@@ -329,8 +298,16 @@ class Lyrics {
   /* The service's report for the screen, once a second (in the data folder:
    * every 5 s, with the heartbeat kept up). */
   void publish(uint64_t now_ms) {
-    if (reported_at_ && now_ms - reported_at_ < (memory_ ? 1000u : 5000u)) return;
+    /* At once (but not more than about 7 times a second) when the line, the
+     * song or its artwork changed: the screen follows the lyrics. */
+    const bool news = strcmp(published_, value_) != 0 || published_song_ != pps_.song_version() ||
+                      strcmp(published_art_, art_.path()) != 0;
+    const uint64_t every = news ? 150u : memory_ ? 1000u : 5000u;
+    if (reported_at_ && now_ms - reported_at_ < every) return;
     reported_at_ = now_ms;
+    lyrics::copy_text(published_, sizeof(published_), value_);
+    lyrics::copy_text(published_art_, sizeof(published_art_), art_.path());
+    published_song_ = pps_.song_version();
     static char text[kReportMax];
     const size_t size = report(text, sizeof(text), now_ms);
     char path[300];
@@ -366,6 +343,7 @@ class Lyrics {
   sources::Notes notes_;
   sources::MostProbe probe_;
   sources::PpsWatcher pps_;
+  sources::ArtworkFinder art_;
   sources::CdsWatcher cds_;
   bool have_most_, demo_, memory_, blank_when_empty_;
   size_t max_cells_;
@@ -373,276 +351,13 @@ class Lyrics {
   lyrics::Scroller scroller_;
   cand::Filter filter_;
   int shown_index_;
-  char chosen_[cand::kKey], value_[cand::kValue], piece_[cand::kValue];
+  char value_[cand::kValue], piece_[cand::kValue], previous_[cand::kValue];
+  char published_[cand::kValue], published_art_[sources::ArtworkFinder::kPath];
+  uint32_t published_song_;
   bool fresh_;
   uint64_t demo_at_;
   unsigned demo_line_;
-  uint64_t reported_at_, choice_at_;
-};
-
-/* --- The screen --- */
-
-struct Row {
-  char key[cand::kKey];
-  char source[8];
-  int score;
-  unsigned changes, age;
-  char value[cand::kValue];
-};
-
-/* The report as the screen reads it. */
-struct Report {
-  char state[24], layout[8], sizes[420];
-  unsigned host, sent, answered, refused, timeouts, yields, texts, most, pps;
-  int utf16, cds;
-  char key[cand::kKey], mode[8], piece[cand::kValue], value[cand::kValue];
-  Row rows[kReportCandidates];
-  size_t row_count;
-  char notes[sources::Notes::kLines][sources::Notes::kLine];
-  size_t note_count;
-};
-
-/* Splits a line at tabs, in place; returns the count. */
-size_t cut(char* line, char** fields, size_t max) {
-  size_t n = 0;
-  char* p = line;
-  while (n < max) {
-    fields[n++] = p;
-    char* tab = strchr(p, '\t');
-    if (!tab) break;
-    *tab = 0;
-    p = tab + 1;
-  }
-  return n;
-}
-
-bool parse_report(char* text, uint64_t now_ms, Report* r) {
-  memset(r, 0, sizeof(*r));
-  bool have = false, ended = false;
-  char* p = text;
-  while (*p) {
-    char* nl = strchr(p, '\n');
-    if (!nl) break; /* a line cut short: the report is being written */
-    *nl = 0;
-    char* f[16];
-    const size_t n = cut(p, f, 16);
-    if (!strcmp(f[0], "R") && n >= 16) {
-      const unsigned long long stamp = strtoull(f[1], NULL, 10);
-      if (stamp > now_ms + 2000 || now_ms - stamp > 12000) return false;
-      snprintf(r->state, sizeof(r->state), "%s", f[2]);
-      snprintf(r->layout, sizeof(r->layout), "%s", f[3]);
-      r->host = static_cast<unsigned>(atoi(f[4]));
-      r->sent = static_cast<unsigned>(atoi(f[5]));
-      r->answered = static_cast<unsigned>(atoi(f[6]));
-      r->refused = static_cast<unsigned>(atoi(f[7]));
-      r->timeouts = static_cast<unsigned>(atoi(f[8]));
-      r->yields = static_cast<unsigned>(atoi(f[9]));
-      r->texts = static_cast<unsigned>(atoi(f[10]));
-      r->utf16 = atoi(f[11]);
-      r->most = static_cast<unsigned>(strtoul(f[12], NULL, 10));
-      r->pps = static_cast<unsigned>(atoi(f[13]));
-      r->cds = atoi(f[14]);
-      snprintf(r->sizes, sizeof(r->sizes), "%s", f[15]);
-      have = true;
-    } else if (!strcmp(f[0], "S") && n >= 5) {
-      snprintf(r->key, sizeof(r->key), "%s", f[1]);
-      snprintf(r->mode, sizeof(r->mode), "%s", f[2]);
-      snprintf(r->piece, sizeof(r->piece), "%s", f[3]);
-      snprintf(r->value, sizeof(r->value), "%s", f[4]);
-    } else if (!strcmp(f[0], "C") && n >= 7 && r->row_count < kReportCandidates) {
-      Row& row = r->rows[r->row_count++];
-      snprintf(row.key, sizeof(row.key), "%s", f[1]);
-      snprintf(row.source, sizeof(row.source), "%s", f[2]);
-      row.score = atoi(f[3]);
-      row.changes = static_cast<unsigned>(atoi(f[4]));
-      row.age = static_cast<unsigned>(atoi(f[5]));
-      snprintf(row.value, sizeof(row.value), "%s", f[6]);
-    } else if (!strcmp(f[0], "N") && n >= 2 && r->note_count < sources::Notes::kLines) {
-      snprintf(r->notes[r->note_count++], sources::Notes::kLine, "%s", f[1]);
-    } else if (!strcmp(f[0], "E")) {
-      ended = true;
-      break;
-    }
-    p = nl + 1;
-  }
-  return have && ended;
-}
-
-bool read_report(const nbt::app::Lifecycle& lifecycle, uint64_t now_ms, Report* r) {
-  static char text[kReportMax];
-  for (int memory = 1; memory >= 0; --memory) {
-    char path[300];
-    report_path(lifecycle, memory != 0, path, sizeof(path));
-    if (!read_file(path, text, sizeof(text))) continue;
-    if (parse_report(text, now_ms, r)) return true;
-  }
-  return false;
-}
-
-/* A report's state in the language shown. */
-const char* state_text(const char* state) {
-  static const struct {
-    const char* name;
-    txt::TextId id;
-  } kStates[] = {{"off", txt::T_ST_OFF},
-                 {"no MOST channel", txt::T_ST_NO_CHANNEL},
-                 {"no MOST link", txt::T_ST_NO_LINK},
-                 {"no cluster terminal", txt::T_ST_NO_TERMINAL},
-                 {"measuring", txt::T_ST_MEASURING},
-                 {"layout unknown", txt::T_ST_NO_LAYOUT},
-                 {"navigation draws", txt::T_ST_YIELDING},
-                 {"cluster silent", txt::T_ST_SILENT},
-                 {"idle", txt::T_ST_IDLE},
-                 {"showing", txt::T_ST_SHOWING}};
-  for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i)
-    if (!strcmp(state, kStates[i].name)) return txt::tr(kStates[i].id);
-  return state;
-}
-
-/* The screen: three tabs, filled from the latest report each frame. */
-class Screen {
- public:
-  enum Tab { kNow = 0, kSources = 1, kLog = 2 };
-  Screen() : tab_(kNow), focus_(0), toast_until_(0), toast_(NULL) {}
-
-  void fill(const Report* r, bool service_missing, bool own, nbt::ui::Page* page, uint64_t now_ms) {
-    *page = nbt::ui::Page();
-    page->title = txt::tr(txt::T_TITLE);
-    page->status = txt::tr(own ? txt::T_ROLE_SCREEN : txt::T_ROLE_SERVICE);
-    page->header.tabs[0] = txt::tr(txt::T_TAB_NOW);
-    page->header.tabs[1] = txt::tr(txt::T_TAB_SOURCES);
-    page->header.tabs[2] = txt::tr(txt::T_TAB_LOG);
-    page->header.tab_count = 3;
-    page->header.tab = static_cast<size_t>(tab_);
-    if (toast_ && now_ms < toast_until_) page->toast = toast_;
-    rows_.clear();
-    keys_count_ = 0;
-    if (!r) {
-      nbt::ui::textf(lines_[0], sizeof(lines_[0]), txt::tr(service_missing ? txt::T_NO_REPORT : txt::T_STARTING));
-      page->add_line(lines_[0]);
-      page->spinner = !service_missing;
-      return;
-    }
-    if (tab_ == kNow) {
-      fill_now(*r, page);
-    } else if (tab_ == kSources) {
-      rows_.add(txt::tr(txt::T_AUTOMATIC), nbt::ui::kItemAction, NULL, strcmp(r->mode, "auto") ? 0 : nbt::ui::kItemActive);
-      keys_[keys_count_++][0] = 0;
-      for (size_t i = 0; i < r->row_count && keys_count_ < kKeys; ++i) {
-        const Row& row = r->rows[i];
-        char value[64];
-        snprintf(value, sizeof(value), "%s %u", row.source, row.changes);
-        const bool picked = !strcmp(r->mode, "chosen") && !strcmp(row.key, r->key);
-        const bool live = !strcmp(row.key, r->key);
-        char text[nbt::ui::kTextMax];
-        lyrics::copy_text(text, sizeof(text), row.value[0] ? row.value : "-");
-        rows_.add(text, nbt::ui::kItemEntry, value, (picked || live ? nbt::ui::kItemActive : 0));
-        /* The key under it, small. */
-        rows_.set_detail(rows_.count() - 1, row.key + (strncmp(row.key, "most ", 5) && strncmp(row.key, "pps ", 4) &&
-                                                               strncmp(row.key, "cds ", 4)
-                                                           ? 0
-                                                           : (row.key[0] == 'm' ? 5 : 4)));
-        lyrics::copy_text(keys_[keys_count_++], cand::kKey, row.key);
-      }
-      page->items = &rows_;
-      if (focus_ >= page->slots()) focus_ = 0;
-      page->focus = focus_;
-      page->detail_x = 560;
-      if (r->row_count == 0) {
-        nbt::ui::textf(lines_[0], sizeof(lines_[0]), txt::tr(txt::T_NO_CANDIDATES));
-        page->add_line(lines_[0]);
-      }
-    } else {
-      /* The newest event first. */
-      for (size_t k = r->note_count; k > 0; --k) rows_.add(r->notes[k - 1], nbt::ui::kItemEntry, NULL, nbt::ui::kItemSmall);
-      if (!r->note_count) {
-        nbt::ui::textf(lines_[0], sizeof(lines_[0]), txt::tr(txt::T_LOG_EMPTY));
-        page->add_line(lines_[0]);
-      } else {
-        page->items = &rows_;
-        if (focus_ >= page->slots()) focus_ = 0;
-        page->focus = focus_;
-      }
-    }
-    page->hint = nbt::ui::kit::word(nbt::ui::kit::K_HOLD_BACK_HINT);
-  }
-
-  /* What the page's input did. Returns a key to choose ("" automatic), or
-   * NULL. */
-  const char* handle(const nbt::ui::Action& action, const nbt::ui::Page& page, uint64_t now_ms) {
-    focus_ = page.focus;
-    if (action.kind == nbt::ui::Action::kTab && action.index < 3) {
-      tab_ = static_cast<Tab>(action.index);
-      focus_ = 0;
-      return NULL;
-    }
-    if (action.kind == nbt::ui::Action::kChoose && tab_ == kSources && action.index < keys_count_) {
-      toast_ = txt::tr(action.index == 0 ? txt::T_AUTO_TOAST : txt::T_CHOSEN_TOAST);
-      toast_until_ = now_ms + 2500;
-      return keys_[action.index];
-    }
-    return NULL;
-  }
-
-  /* NBT Manager's menu line, ASCII. */
-  static void status_line(const Report* r, char* out, size_t size) {
-    if (!r) {
-      snprintf(out, size, "Waiting");
-      return;
-    }
-    snprintf(out, size, "%s", r->state);
-  }
-
- private:
-  void fill_now(const Report& r, nbt::ui::Page* page) {
-    char a[cand::kValue + 32], b[96];
-    if (r.piece[0]) {
-      snprintf(a, sizeof(a), "%s", r.piece);
-      nbt::ui::textf(lines_[0], sizeof(lines_[0]), txt::tr(txt::T_SHOWING), a);
-    } else {
-      nbt::ui::textf(lines_[0], sizeof(lines_[0]), txt::tr(txt::T_SHOWING_NONE));
-    }
-    page->add_line(lines_[0]);
-    if (r.key[0]) {
-      snprintf(a, sizeof(a), "%s", r.key);
-      nbt::ui::textf(lines_[1], sizeof(lines_[1]), txt::tr(!strcmp(r.mode, "chosen") ? txt::T_SOURCE_CHOSEN : txt::T_SOURCE_AUTO), a);
-    } else {
-      nbt::ui::textf(lines_[1], sizeof(lines_[1]), txt::tr(txt::T_SOURCE_NONE));
-    }
-    page->add_line(lines_[1]);
-    if (r.host) {
-      snprintf(b, sizeof(b), "%04x, %s", r.host, r.layout);
-      nbt::ui::textf(lines_[2], sizeof(lines_[2]), txt::tr(txt::T_CLUSTER_AT), state_text(r.state), b);
-    } else {
-      nbt::ui::textf(lines_[2], sizeof(lines_[2]), txt::tr(txt::T_CLUSTER), state_text(r.state));
-    }
-    page->add_line(lines_[2]);
-    snprintf(a, sizeof(a), "%u", r.most);
-    snprintf(b, sizeof(b), "%u", r.pps);
-    nbt::ui::textf(lines_[3], sizeof(lines_[3]), txt::tr(txt::T_WATCHING), a, b);
-    page->add_line(lines_[3]);
-    snprintf(a, sizeof(a), "%u/%u", r.sent, r.answered);
-    snprintf(b, sizeof(b), "%u/%u", r.refused, r.timeouts);
-    nbt::ui::textf(lines_[4], sizeof(lines_[4]), txt::tr(txt::T_CALLS), a, b);
-    page->add_line(lines_[4]);
-    nbt::ui::textf(lines_[5], sizeof(lines_[5]), txt::tr(txt::T_CAR_DATA), txt::tr(r.cds ? txt::T_ON : txt::T_OFF));
-    snprintf(a, sizeof(a), "%u", r.yields);
-    char yields[128];
-    nbt::ui::textf(yields, sizeof(yields), txt::tr(txt::T_YIELDS), a);
-    const size_t len = strlen(lines_[5]);
-    snprintf(lines_[5] + len, sizeof(lines_[5]) - len, " · %s", yields);
-    page->add_line(lines_[5]);
-  }
-
-  enum { kKeys = kReportCandidates + 1 };
-  Tab tab_;
-  size_t focus_;
-  uint64_t toast_until_;
-  const char* toast_;
-  char lines_[6][320];
-  nbt::ui::ItemList<sources::Notes::kLines + 1> rows_;
-  char keys_[kKeys][cand::kKey];
-  size_t keys_count_;
+  uint64_t reported_at_;
 };
 
 /* The background service: no screen, no input. */
@@ -702,16 +417,20 @@ int main(int argc, char** argv) {
                      own ? ", working from the screen process" : "");
   if (!lifecycle.send_ready()) return 1;
 
-  Screen& screen = *new Screen;
-  nbt::ui::Page page;
-  Report& latest = *new Report;
-  Report& fresh = *new Report;
-  static char own_report[kReportMax];
+  /* The music page: LVGL objects of our own, changed in place. */
+  player::Player& music_page = *new player::Player;
+  music_page.load_fonts(getenv("NBT_ASSETS_DIR"));
+  nbt::ui::Surface surface;
+  nbt::ui::Page page; /* empty: BACK held still closes */
+  report::Report& latest = *new report::Report;
+  report::Report& fresh = *new report::Report;
+  static char text[kReportMax];
   memset(&latest, 0, sizeof(latest));
-  uint64_t filled_at = 0, latest_at = 0, started_at = nbt::app::monotonic_ms();
+  uint64_t read_at = 0, latest_at = 0, started_at = nbt::app::monotonic_ms();
   char status[64] = "Waiting";
+  char last_line[report::kText] = "";
   bool have = false;
-  screen.fill(NULL, false, own, &page, started_at);
+  unsigned next_ms = 100;
   while (!lifecycle.stopping()) {
     const uint64_t now = nbt::app::monotonic_ms();
     window.poll(now);
@@ -721,44 +440,32 @@ int main(int argc, char** argv) {
         nbt::app::log_info("BACK held: closing");
         lifecycle.request_stop();
       }
-      const char* key = screen.handle(action, page, now);
-      if (key) {
-        nbt::app::log_info("the driver chose the source %s", *key ? key : "automatic");
-        if (own) {
-          app.choose(key, now);
-        } else {
-          char path[300], text[cand::kKey + 2];
-          path_in(lifecycle, "choice", path, sizeof(path));
-          snprintf(text, sizeof(text), "%s\n", key);
-          nbt::app::Lifecycle::Beat beat(lifecycle);
-          write_file(path, text);
-        }
-        filled_at = 0; /* at once */
-      }
     }
     if (own) app.step(now);
 
-    if (!filled_at || now - filled_at >= 500) {
-      filled_at = now;
-      /* A report read while it is written is incomplete: the last one stays
-       * for a few seconds. */
+    /* The report: often, the lyrics change by the second. A report read
+     * while it is written is incomplete: the last one stays a few seconds. */
+    if (!read_at || now - read_at >= 150) {
+      read_at = now;
+      bool got = false;
       if (own) {
-        app.report(own_report, sizeof(own_report), now);
-        if (parse_report(own_report, now, &fresh)) {
-          memcpy(&latest, &fresh, sizeof(latest));
-          latest_at = now;
+        app.report(text, sizeof(text), now);
+        got = report::parse(text, now, &fresh);
+      } else if (lifecycle.is_user_mode()) {
+        got = read_report(lifecycle, now, text, sizeof(text), &fresh);
+      }
+      if (got) {
+        if (!latest_at) nbt::app::log_info("report read: cluster %s, song %s", fresh.state, fresh.present ? "yes" : "no");
+        if (strcmp(fresh.line, last_line) != 0) {
+          snprintf(last_line, sizeof(last_line), "%s", fresh.line);
+          nbt::app::log_debug("screen line: '%s'", fresh.line);
         }
-      } else if (lifecycle.is_user_mode() && read_report(lifecycle, now, &fresh)) {
-        if (!latest_at || fresh.row_count != latest.row_count)
-          nbt::app::log_info("report read: %u sources, %u events", static_cast<unsigned>(fresh.row_count),
-                             static_cast<unsigned>(fresh.note_count));
         memcpy(&latest, &fresh, sizeof(latest));
         latest_at = now;
       }
       have = latest_at && now - latest_at < 4000;
-      Screen::status_line(have ? &latest : NULL, status, sizeof(status));
+      snprintf(status, sizeof(status), "%s", have ? latest.state : "Waiting");
     }
-    screen.fill(have ? &latest : NULL, !have && now - started_at > 12000, own, &page, now);
 
     bool changed = false;
     lifecycle.tick(now, status, &changed);
@@ -766,8 +473,13 @@ int main(int argc, char** argv) {
     if (changed) nbt::app::log_set_debug(!strcmp(lifecycle.settings().get("debug_log", "off"), "on"));
     (void)lifecycle.consume_show_requested();
 
-    window.show(page, now);
-    window.wait(own ? 20 : 100);
+    bool rebound = false;
+    if (surface.bind(window.frame(), false, &rebound)) {
+      if (rebound || !music_page.built()) music_page.build(surface.screen(), window.width(), window.height());
+      next_ms = music_page.update(have ? &latest : NULL, !have && now - started_at > 12000, now);
+      window.show(surface);
+    }
+    window.wait(own && next_ms > 20 ? 20 : next_ms);
   }
 
   if (own) app.stop();

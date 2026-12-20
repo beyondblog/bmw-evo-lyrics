@@ -27,13 +27,30 @@ A background service (the `service` capability) watches, at once:
 
 Each text found is a candidate with a score (by its source and name) and a
 count of its changes. The automatic choice prefers a text that changed in the
-last ten minutes, then the score; the driver can choose one on the screen.
+last ten minutes, then the score.
 A line wider than the field (`Width in Chinese chars`, 9 by default; Latin letters count half) moves to the left a character at a time: held 1.2 s at its start, a step every 0.4 s (`Long lines`: fast 0.25 s, slow 0.6 s, or pages of 3 s), then its end stays until the next line (no loop).
 
-The screen: **Now** (the cluster's text, the source, the cluster's state, the
-traffic), **Sources** (every candidate; choose one or Automatic), **Log** (the
-last 48 events). The service reports to the screen through a file; the choice
-goes back through another in the application's data folder.
+## The screen: a music page
+
+From CarPlay's `nowplaying` PPS object the service also reads the song (with
+car lyrics on, `MediaItemArtist` is "artist — song"), the app, playing or
+paused, the position and length, and the artwork's id and size. It reports
+all of it, with the lyric line and the one before, to the screen through a
+file (in `/dev/shmem` on the car), at once when the line changes.
+
+The screen (`src/player.cpp`) is LVGL objects of its own on a `Surface`: the
+artwork (or a gradient with a note), the app and its state, the song, artist
+and album, the line before (dim), the line now (large, sliding in), a
+waveform and the progress with its times. The waveform is made up
+(`music::wave`): no sound reaches an application. The lyrics draw with Noto
+Sans SC (GB2312, Big5's common characters, kana, Latin...) cut by
+`tools/make_ttf.py` into `assets/fonts` and carried as package assets, with
+LVGL's Tiny TTF; without assets, with the bitmap fonts built in.
+
+The artwork: iAP2 names it only by id and size, so the service looks for a
+file of that size under `/dev/shmem`, `/tmp`, `/var/tmp`, `/fs/tmpfs` and
+`/var` (`LYRICS_ART_ROOTS`) and logs what it finds; the screen decodes JPEG
+or PNG with [stb_image](https://github.com/nothings/stb) (`third_party/stb`).
 
 The car test, in Chinese: [docs/car-test.zh.md](docs/car-test.zh.md).
 
@@ -41,17 +58,19 @@ The car test, in Chinese: [docs/car-test.zh.md](docs/car-test.zh.md).
 
 Next to this repository: `../sdk` at `release/sdk.ref` with its submodules,
 and `../manager`. Host packages: EGL/GLES development files, Python with
-fonttools and pillow, `zstd`; `fonts-noto-cjk` to remake the fonts.
+fonttools and pillow, `zstd`; `fonts-noto-cjk` to remake the fonts. Clone with
+`--recursive` (or `git submodule update --init`) for `third_party/stb`.
 
 ```sh
 make -C ../sdk toolchain                            # once
 make -j"$(nproc)" host test test-asan check-static-init
 make -j"$(nproc)" native native-check
-make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.2.2.nbt
+make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.3.0.nbt
 ```
 
 `make text` remakes `src/text.*` and the fonts from `text/*.txt` and
-`tools/lyrics_chars.txt`; `make notice` remakes `legal/NOTICE.txt`.
+`tools/lyrics_chars.txt`; `make ttf` remakes `assets/fonts`; `make notice`
+remakes `legal/NOTICE.txt`.
 
 ### The key
 
@@ -61,11 +80,12 @@ that has Compass needs no new key. `keys/` is ignored by git. A package built
 elsewhere can be signed again with only openssl:
 
 ```sh
-sh tools/resign.sh build/lyrics-0.2.2.nbt keys/compass-signing-key.pem
+sh tools/resign.sh build/lyrics-0.3.0.nbt keys/compass-signing-key.pem
 ```
 
 ## Licence
 
-MPL-2.0 ([LICENSE](LICENSE)); the fonts in `src/fonts` OFL-1.1. Third-party
+MPL-2.0 ([LICENSE](LICENSE)); the fonts in `src/fonts` and `assets/fonts`
+OFL-1.1; stb_image MIT or public domain. Third-party
 notices: [legal/NOTICE.txt](legal/NOTICE.txt). Not affiliated with or endorsed
 by BMW AG.

@@ -5,8 +5,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stdlib.h>
+
+#include "artwork.hpp"
 #include "candidates.hpp"
 #include "lyrics.hpp"
+#include "music.hpp"
+#include "report.hpp"
 
 static int failures = 0;
 
@@ -252,6 +257,133 @@ static void test_scroller() {
   delete sp;
 }
 
+static void test_music() {
+  music::Song song;
+  music::clear(&song);
+  CHECK(!song.present);
+  /* Car lyrics on, as 波点音乐 sends them. */
+  CHECK(music::apply(&song, "MediaItemTitle", "风吹过山岗", 1000));
+  CHECK(music::apply(&song, "MediaItemArtist", "洪启 — 我想，我想", 1000));
+  CHECK(music::apply(&song, "MediaItemAlbumTitle", "一个人的旅行", 1000));
+  CHECK(music::apply(&song, "PlaybackAppName", "波点音乐", 1000));
+  CHECK(music::apply(&song, "PlaybackStatus", "Playing", 1000));
+  CHECK(!music::apply(&song, "PlaybackElapsedTimeInMilliseconds", "61000", 1000)); /* the position alone */
+  music::apply(&song, "MediaItemPlaybackDurationInMilliseconds", "225000", 1000);
+  CHECK(music::apply(&song, "MediaItemArtworkFileTransferIdentifier", "164", 1000));
+  CHECK(music::apply(&song, "MediaItemArtworkSize", "88926", 1000));
+  CHECK(!music::apply(&song, "Something", "else", 1000));
+  CHECK(song.present && song.artwork_id == 164 && song.artwork_size == 88926);
+  CHECK(music::playing(song) && music::lyrics_on(song));
+  char name[music::kText], artist[music::kText];
+  music::names(song, name, sizeof(name), artist, sizeof(artist));
+  CHECK(!strcmp(name, "我想，我想"));
+  CHECK(!strcmp(artist, "洪启"));
+  /* The position moves on while it plays, up to the length. */
+  CHECK(music::position(song, 1000) == 61000);
+  CHECK(music::position(song, 3500) == 63500);
+  CHECK(music::position(song, 10000000) == 225000);
+  /* The same position again keeps its stamp; a new one restamps. */
+  music::apply(&song, "PlaybackElapsedTimeInMilliseconds", "61000", 1500);
+  CHECK(music::position(song, 3500) == 63500);
+  music::apply(&song, "PlaybackElapsedTimeInMilliseconds", "62000", 2000);
+  CHECK(music::position(song, 3000) == 63000);
+  CHECK(music::apply(&song, "PlaybackStatus", "Paused", 4000));
+  CHECK(music::position(song, 9000) == music::position(song, 4000));
+  /* Car lyrics off: the title is the song's name. */
+  music::Song plain;
+  music::clear(&plain);
+  music::apply(&plain, "MediaItemTitle", "平凡之路", 0);
+  music::apply(&plain, "MediaItemArtist", "朴树", 0);
+  CHECK(!music::lyrics_on(plain));
+  music::names(plain, name, sizeof(name), artist, sizeof(artist));
+  CHECK(!strcmp(name, "平凡之路") && !strcmp(artist, "朴树"));
+  /* An en dash too. */
+  music::apply(&plain, "MediaItemArtist", "A – B", 0);
+  music::names(plain, name, sizeof(name), artist, sizeof(artist));
+  CHECK(!strcmp(name, "B") && !strcmp(artist, "A"));
+
+  char t[16];
+  music::clock_text(0, t, sizeof(t));
+  CHECK(!strcmp(t, "0:00"));
+  music::clock_text(225000, t, sizeof(t));
+  CHECK(!strcmp(t, "3:45"));
+  music::clock_text(3723000, t, sizeof(t));
+  CHECK(!strcmp(t, "1:02:03"));
+
+  /* The waveform: in range, moving, not the same for every bar. */
+  const uint32_t seed = music::hash("我想，我想");
+  CHECK(seed != music::hash("平凡之路"));
+  int low = 1000, high = 0, moved = 0;
+  for (uint64_t ms = 0; ms < 10000; ms += 40)
+    for (size_t i = 0; i < 72; ++i) {
+      const int v = music::wave(i, 72, ms, seed);
+      CHECK(v >= 0 && v <= 1000);
+      low = v < low ? v : low;
+      high = v > high ? v : high;
+      if (v != music::wave(i, 72, ms + 40, seed)) ++moved;
+    }
+  CHECK(high - low > 500);
+  CHECK(moved > 72 * 250 / 2);
+}
+
+static void test_report() {
+  char text[] =
+      "R\t5000\tshowing\tplane\t257\t1\t1\t0\t0\t0\t3\t1\t42\t7\t1\t-\n"
+      "S\tpps x#MediaItemTitle\tauto\t第二句\t第二句歌词长\t第一句\n"
+      "M\t1\tPlaying\t61000\t4000\t225000\t164\t88926\t1\t/tmp/a.jpg\t我想，我想\t洪启\t专辑\t波点音乐\n"
+      "E\n";
+  report::Report* r = new report::Report;
+  CHECK(report::parse(text, 5500, r));
+  CHECK(!strcmp(r->state, "showing") && r->host == 257);
+  CHECK(!strcmp(r->line, "第二句歌词长") && !strcmp(r->previous, "第一句") && !strcmp(r->piece, "第二句"));
+  CHECK(r->present && r->lyrics_on && report::playing(*r) && !report::paused(*r));
+  CHECK(r->elapsed_ms == 61000 && r->elapsed_at_ms == 4000 && r->duration_ms == 225000);
+  CHECK(r->artwork_id == 164 && r->artwork_size == 88926 && !strcmp(r->artwork, "/tmp/a.jpg"));
+  CHECK(!strcmp(r->name, "我想，我想") && !strcmp(r->artist, "洪启") && !strcmp(r->album, "专辑"));
+  CHECK(!strcmp(r->app, "波点音乐"));
+  CHECK(report::position(*r, 6000) == 63000);
+  /* Old, or cut short while written: not taken. */
+  char old[] = "R\t5000\tshowing\tplane\t257\nE\n";
+  CHECK(!report::parse(old, 20000, r));
+  char cut[] = "R\t5000\tshowing\tplane\t257\nS\ta\tauto\tb\tc";
+  CHECK(!report::parse(cut, 5000, r));
+  /* No song: M with nothing. */
+  char none[] = "R\t5000\tidle\t-\t0\nM\t0\t-\t0\t0\t0\t0\t0\t0\t\t\t\t\t\nE\n";
+  CHECK(report::parse(none, 5000, r));
+  CHECK(!r->present && !r->status[0] && !report::playing(*r) && report::position(*r, 9000) == 0);
+  delete r;
+}
+
+/* A 4x2 PNG: red, green, blue, white over four greys. */
+static const unsigned char kPng[] = {
+#include "png4x2.inc"
+};
+
+static void test_artwork() {
+  CHECK(!strcmp(artwork::kind(kPng, sizeof(kPng)), "PNG"));
+  const unsigned char jpeg[] = {0xff, 0xd8, 0xff, 0xe0};
+  CHECK(!strcmp(artwork::kind(jpeg, 4), "JPEG"));
+  CHECK(!strcmp(artwork::kind(jpeg, 2), "?"));
+  unsigned char* out = static_cast<unsigned char*>(malloc(8 * 8 * 4));
+  int w = 0, h = 0;
+  const char* why = NULL;
+  CHECK(artwork::decode(kPng, sizeof(kPng), 8, 0, out, &why, &w, &h));
+  CHECK(w == 4 && h == 2);
+  /* The middle square (columns 1-2): green, then blue, top row; B, G, R, A. */
+  CHECK(out[0] == 0 && out[1] == 255 && out[2] == 0 && out[3] == 255);
+  CHECK(out[(0 * 8 + 7) * 4 + 0] == 255 && out[(0 * 8 + 7) * 4 + 2] == 0);
+  /* Rounded corners: the corner pixel clear, the middle solid. */
+  CHECK(artwork::decode(kPng, sizeof(kPng), 8, 3, out, &why, &w, &h));
+  CHECK(out[3] == 0 && out[(4 * 8 + 4) * 4 + 3] == 255);
+  /* Not an image. */
+  const unsigned char junk[] = "not an image at all";
+  CHECK(!artwork::decode(junk, sizeof(junk), 8, 0, out, &why, NULL, NULL));
+  CHECK(why && *why);
+  CHECK(!artwork::load("/nonexistent/cover.jpg", 8, 0, out, &why, NULL, NULL));
+  CHECK(!strcmp(why, "cannot open"));
+  free(out);
+}
+
 int main() {
   test_split();
   test_numeric();
@@ -260,6 +392,9 @@ int main() {
   test_extract();
   test_pps_json();
   test_candidates();
+  test_music();
+  test_report();
+  test_artwork();
   if (failures) {
     fprintf(stderr, "%d failures\n", failures);
     return 1;

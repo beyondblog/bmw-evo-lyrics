@@ -26,8 +26,8 @@ FORM ?= native
 BUILD_DIR ?= build
 OBJ_DIR := $(BUILD_DIR)/obj
 
-APP_VERSION ?= 0.2.2
-APP_SEQ ?= 2002
+APP_VERSION ?= 0.3.0
+APP_SEQ ?= 3000
 APP_KEY ?=
 # Sibling NBTFoundry checkouts; override as needed. The SDK is built into
 # $(BUILD_DIR)/sdk; the manager is only needed for packaging.
@@ -47,7 +47,7 @@ endif
 
 # --- Our sources. An upstream project goes in third_party/ as a submodule,
 # unmodified, compiled from its own source list with -w. ---
-APP_SRC := src/main.cpp src/candidates.cpp src/cluster.cpp src/hudterm.cpp src/lyrics.cpp src/most_port.cpp src/sources.cpp src/text.cpp
+APP_SRC := src/main.cpp src/artwork.cpp src/candidates.cpp src/cluster.cpp src/hudterm.cpp src/lyrics.cpp src/most_port.cpp src/music.cpp src/player.cpp src/report.cpp src/sources.cpp src/text.cpp
 # The screen's Chinese and Japanese characters (make text): generated C data.
 FONT_SRC := $(sort $(wildcard src/fonts/*.c))
 # The SDK's UI kit draws the screens in NBT Manager's look (docs/ui.md).
@@ -68,7 +68,7 @@ ASAN_APP := $(BUILD_DIR)/nbt-$(APP)-asan
 APP_ENV := NBT_$(shell echo $(APP) | tr a-z- A-Z_)_APP
 
 PHONY_TEXT := text
-.PHONY: $(PHONY_TEXT) all host unit test test-asan check-static-init format module guest native native-check vm-test package \
+.PHONY: $(PHONY_TEXT) ttf all host unit test test-asan check-static-init format module guest native native-check vm-test package \
 	notice notice-check clean
 
 all: host test
@@ -111,8 +111,8 @@ text:
 
 # --- Tests ---
 UNIT := $(BUILD_DIR)/lyrics-unit
-UNIT_SRC := tests/unit.cpp src/lyrics.cpp src/candidates.cpp
-$(UNIT): $(UNIT_SRC) src/lyrics.hpp src/candidates.hpp
+UNIT_SRC := tests/unit.cpp src/lyrics.cpp src/candidates.cpp src/music.cpp src/report.cpp src/artwork.cpp
+$(UNIT): $(UNIT_SRC) src/lyrics.hpp src/candidates.hpp src/music.hpp src/report.hpp src/artwork.hpp tests/png4x2.inc
 	@mkdir -p $(dir $@)
 	$(CXX) -Isrc -std=c++11 -O1 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti $(ASAN_FLAGS) $(UNIT_SRC) -o $@
 
@@ -263,7 +263,13 @@ package: $(PACKAGE_INPUT)
 		--sequence "$(APP_SEQ)" \
 		--key "$(APP_KEY)" \
 		--output $(PACKAGE) \
+		--assets assets \
 		$(PACKAGE_INPUT)
+
+# The screen's font files, package assets (assets/fonts): again only when
+# tools/make_ttf.py changes.
+ttf:
+	$(PYTHON) tools/make_ttf.py
 
 # legal/NOTICE.txt (tools/make_notice.py): again when a dependency, the SDK
 # or the toolchain changes; `make test` fails until then.

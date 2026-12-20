@@ -3,7 +3,7 @@
 (with the instrument cluster's terminal and a media FBlock that answers its
 questions), a PPS tree in a folder and car-data files: it finds the song's
 title wherever it arrives, shows it on the cluster, follows it line by line,
-scrolls a long line to the left once (or shows it in pages), takes the driver's choice, gives way to the
+scrolls a long line to the left once (or shows it in pages), gives way to the
 navigation and takes the panel off when it ends."""
 
 import os
@@ -150,7 +150,8 @@ class ServiceTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NBT_")}
         env.update({"NBT_LAUNCH": "user", "NBT_ROLE": "service", "NBT_DATA_DIR": str(data),
                     "NBT_BRIDGE_CAPS": caps, "NBT_MOST_FD": str(bridge.app_end.fileno()),
-                    "LYRICS_PPS_ROOTS": getattr(self, "pps_roots", str(self.pps))})
+                    "LYRICS_PPS_ROOTS": getattr(self, "pps_roots", str(self.pps)),
+                    "LYRICS_ART_ROOTS": getattr(self, "art_roots", str(self.dir / "no-artwork"))})
         if "car-data" in caps:
             env["NBT_CDS_DIR"] = str(self.cds)
         env.update({"NBT_SETTING_" + k.upper(): v for k, v in settings.items()})
@@ -203,9 +204,9 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("MOST 24.53.CE4 #1: '第二句歌词'", self.logged())
         time.sleep(1.2)
         report = self.report()
-        self.assertIn("S\tmost 24.53.CE4 #1\tauto\t第二句歌词\t第二句歌词\n", report)
-        self.assertIn("C\tmost 24.53.CE4 #1\tMOST\t95\t1\t", report)
-        self.assertIn("C\tmost 24.53.CE4 #2\tMOST\t85\t0\t", report)
+        # The line shown, and the one before it for the screen.
+        self.assertIn("S\tmost 24.53.CE4 #1\tauto\t第二句歌词\t第二句歌词\t第一句歌词\n", report)
+        self.assertIn("\nM\t0\t-\t0\t", report)  # no song from PPS
         self.assertTrue(report.startswith("R\t") and report.endswith("E\n"))
 
         # The navigation draws: silence, and the line waits.
@@ -326,20 +327,65 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn(f"PPS object {protocols}/com.bmw.a4a [media]", log)
         self.assertEqual(log.count("cannot be listed"), 1)  # the missing root, once
 
-    def test_the_drivers_choice_wins_and_car_data_is_read(self):
+    def test_car_data_is_read_and_a_pinned_source_of_0_2_is_forgotten(self):
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))
         (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text(
             '1 {"title":"From car data","artist":"X"}\n')
+        (self.dir / "data").mkdir()
+        (self.dir / "data" / "choice").write_text("cds entertainment.md.statusMetaInfo.title\n")
         bridge = Bridge(self.CLASSIC)
         self.launch(bridge, caps="service,most,live-settings,car-data", most_query="off")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From PPS")))  # PPS scores higher
         self.wait_logged('car data entertainment.md.statusMetaInfo: {"title":"From car data","artist":"X"}')
-        (self.dir / "data" / "choice").write_text("cds entertainment.md.statusMetaInfo.title\n")
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From car data")))
-        self.assertIn("source chosen: cds entertainment.md.statusMetaInfo.title", self.logged())
-        (self.dir / "data" / "choice").write_text("\n")
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From PPS")))
-        self.assertIn("source chosen: automatic", self.logged())
+        self.assertIn("the source pinned by 0.2 is forgotten: automatic", self.logged())
+        self.assertFalse((self.dir / "data" / "choice").exists())
+
+    def test_the_song_its_progress_and_its_artwork_for_the_screen(self):
+        """CarPlay's nowplaying as a car has it (car lyrics on: the title is the
+        line, the artist "artist — song"); the artwork found by its size."""
+        art = self.dir / "shm" / "iap2" / "artwork"
+        art.mkdir(parents=True)
+        (art / "other.jpg").write_bytes(b"\xff\xd8\xff" + b"x" * 100)
+        (art / "164").write_bytes(b"\xff\xd8\xff\xe0" + b"y" * 1196)
+        np = self.pps / "services/multimedia/iap2_wifi"
+        np.mkdir(parents=True)
+
+        def song(title, elapsed, status="Playing"):
+            (np / "nowplaying").write_text(pps_object(
+                "nowplaying", MediaItemTitle=("", title), MediaItemArtist=("", "洪启 — 我想，我想"),
+                MediaItemAlbumTitle=("", "一个人的旅行"), PlaybackAppName=("", "波点音乐"),
+                PlaybackStatus=("", status), PlaybackElapsedTimeInMilliseconds=("n", str(elapsed)),
+                MediaItemPlaybackDurationInMilliseconds=("n", "225000"),
+                MediaItemArtworkFileTransferIdentifier=("n", "164"), MediaItemArtworkSize=("n", "1200")))
+
+        song("风吹过山岗", 61000)
+        self.art_roots = str(self.dir / "shm")
+        bridge = Bridge(self.PLANE)
+        self.launch(bridge, most_query="off")
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(0x1A, "风吹过山岗")))
+        self.wait_logged("song (first): '我想，我想' by '洪启', album '一个人的旅行', Playing, 1:01 of 3:45, "
+                         "app '波点音乐', artwork 164 (1200 bytes), lyrics on: '风吹过山岗'")
+        self.wait_logged(f"artwork 164: {art}/164 (JPEG, ff d8 ff e0;")
+        song("我想 在每一个清晨", 64000)
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(0x1A, "我想 在每一个清晨")))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            report = self.report()
+            if "\t我想 在每一个清晨\t风吹过山岗\n" in report and f"{art}/164" in report:
+                break
+            time.sleep(0.1)
+        fields = [l for l in report.splitlines() if l.startswith("M\t")][0].split("\t")
+        self.assertEqual(fields[1:4], ["1", "Playing", "64000"], report)
+        self.assertEqual(fields[5:10], ["225000", "164", "1200", "1", f"{art}/164"], report)
+        self.assertEqual(fields[10:], ["我想，我想", "洪启", "一个人的旅行", "波点音乐"], report)
+        self.assertIn("S\tpps ", report)
+        self.assertIn("\t我想 在每一个清晨\t风吹过山岗\n", report)
+        # The lyric line alone does not log the song again.
+        songs = [l for l in self.logged().splitlines() if "song (first): '" in l or "song: '" in l]
+        self.assertEqual(len(songs), 1, "\n".join(songs))
+
+        song("我想 在每一个清晨", 70000, status="Paused")
+        self.wait_logged("song: '我想，我想' by '洪启', album '一个人的旅行', Paused, 1:10 of 3:45")
 
     def test_the_source_setting_limits_the_automatic_choice(self):
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))

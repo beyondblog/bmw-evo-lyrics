@@ -8,43 +8,26 @@
 namespace txt {
 
 enum TextId {
-  T_TITLE,  // at most 100 bytes
-  T_ROLE_SERVICE,  // at most 100 bytes
-  T_ROLE_SCREEN,  // at most 100 bytes
-  T_TAB_NOW,  // at most 100 bytes
-  T_TAB_SOURCES,  // at most 100 bytes
-  T_TAB_LOG,  // at most 100 bytes
-  T_STARTING,  // at most 100 bytes
-  T_NO_REPORT,  // at most 100 bytes
-  T_CLUSTER,  // at most 100 bytes
-  T_CLUSTER_AT,  // at most 100 bytes
-  T_SHOWING,  // at most 100 bytes
-  T_SHOWING_NONE,  // at most 100 bytes
-  T_SOURCE_AUTO,  // at most 100 bytes
-  T_SOURCE_CHOSEN,  // at most 100 bytes
-  T_SOURCE_NONE,  // at most 100 bytes
-  T_WATCHING,  // at most 100 bytes
-  T_CAR_DATA,  // at most 100 bytes
-  T_YIELDS,  // at most 100 bytes
-  T_CALLS,  // at most 100 bytes
-  T_AUTOMATIC,  // at most 100 bytes
-  T_CHOSEN_TOAST,  // at most 100 bytes
-  T_AUTO_TOAST,  // at most 100 bytes
-  T_NO_CANDIDATES,  // at most 100 bytes
-  T_LOG_EMPTY,  // at most 100 bytes
-  T_CHANGES,  // at most 100 bytes
-  T_ON,  // at most 100 bytes
-  T_OFF,  // at most 100 bytes
-  T_ST_OFF,  // at most 100 bytes
-  T_ST_NO_CHANNEL,  // at most 100 bytes
-  T_ST_NO_LINK,  // at most 100 bytes
-  T_ST_NO_TERMINAL,  // at most 100 bytes
-  T_ST_MEASURING,  // at most 100 bytes
-  T_ST_NO_LAYOUT,  // at most 100 bytes
-  T_ST_YIELDING,  // at most 100 bytes
-  T_ST_SILENT,  // at most 100 bytes
-  T_ST_IDLE,  // at most 100 bytes
-  T_ST_SHOWING,  // at most 100 bytes
+  T_TITLE,  // at most 200 bytes
+  T_STARTING,  // at most 200 bytes
+  T_NO_REPORT,  // at most 200 bytes
+  T_NO_REPORT_HINT,  // at most 200 bytes
+  T_WAITING,  // at most 200 bytes
+  T_WAITING_HINT,  // at most 200 bytes
+  T_PLAYING,  // at most 200 bytes
+  T_PAUSED,  // at most 200 bytes
+  T_LYRICS_OFF,  // at most 200 bytes
+  T_CLUSTER,  // at most 200 bytes
+  T_ST_OFF,  // at most 200 bytes
+  T_ST_NO_CHANNEL,  // at most 200 bytes
+  T_ST_NO_LINK,  // at most 200 bytes
+  T_ST_NO_TERMINAL,  // at most 200 bytes
+  T_ST_MEASURING,  // at most 200 bytes
+  T_ST_NO_LAYOUT,  // at most 200 bytes
+  T_ST_YIELDING,  // at most 200 bytes
+  T_ST_SILENT,  // at most 200 bytes
+  T_ST_IDLE,  // at most 200 bytes
+  T_ST_SHOWING,  // at most 200 bytes
   kTextCount
 };
 

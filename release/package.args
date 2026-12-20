@@ -57,11 +57,13 @@ release/icon.png
 Lyrics
 # What the phone app shows before an install.
 --property
-Licence|MPL-2.0; fonts OFL-1.1
+Licence|MPL-2.0; fonts OFL-1.1; stb MIT
 --text
-The song's title as iDrive gets it, on the instrument cluster.
+The lyrics on the instrument cluster, and a music page on the screen.
 --text
-With a phone app's car lyrics on, it is the current line of the lyrics.
+With a phone app's car lyrics on, the song's title is the current line.
+--text
+The screen: artwork, song, lyrics, progress and a waveform (simulated).
 --text=
 --text
 Draws on the cluster's navigation panel over MOST; gives way to the navigation.

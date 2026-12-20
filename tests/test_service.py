@@ -150,7 +150,7 @@ class ServiceTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("NBT_")}
         env.update({"NBT_LAUNCH": "user", "NBT_ROLE": "service", "NBT_DATA_DIR": str(data),
                     "NBT_BRIDGE_CAPS": caps, "NBT_MOST_FD": str(bridge.app_end.fileno()),
-                    "LYRICS_PPS_ROOTS": str(self.pps)})
+                    "LYRICS_PPS_ROOTS": getattr(self, "pps_roots", str(self.pps))})
         if "car-data" in caps:
             env["NBT_CDS_DIR"] = str(self.cds)
         env.update({"NBT_SETTING_" + k.upper(): v for k, v in settings.items()})
@@ -295,6 +295,36 @@ class ServiceTest(unittest.TestCase):
         self.assertGreater(time.monotonic() - start, 2.5)
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[16:])), timeout=5)
         self.assertEqual(self.field_texts(bridge, 4), [])  # the last page stays
+
+    def test_more_texts_than_room_are_logged_once(self):
+        """Seen on a car: more PPS texts than the table holds, which pushed each
+        other out and were logged as new every half second, flooding the log."""
+        many = self.pps / "services/multimedia/iap2_wifi"
+        many.mkdir(parents=True)
+        (many / "nowplaying").write_text(pps_object(
+            "nowplaying", MediaItemTitle=("", "这一句是歌词"), PlaybackStatus=("", "Playing"),
+            PlaybackElapsedTimeInMilliseconds=("", "185136"), PlaybackSpeed=("", "1.00x"),
+            **{f"State{i}": ("", f"state {i}") for i in range(40)}))
+        for name in ("renderer", "player", "music"):
+            (many / name).write_text(pps_object(name, **{f"Mode{i}": ("", f"mode {i}") for i in range(40)}))
+        (many / "location").write_text(pps_object("location", VehicleSpeedData=("", "fast")))
+        protocols = self.pps / "config/iap2/protocols"
+        protocols.mkdir(parents=True)
+        (protocols / "com.bmw.a4a").write_text(pps_object("com.bmw.a4a", match=("", "yes")))
+        self.pps_roots = f"{self.pps}:{self.dir}/var-pps"  # the second missing, as on the car
+        bridge = Bridge(self.CLASSIC)
+        self.launch(bridge, most_query="off")
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "这一句是歌词")))
+        time.sleep(3)
+        log = self.logged()
+        news = [l for l in log.splitlines() if "new PPS text" in l]
+        self.assertEqual(len(news), len(set(news)), "\n".join(news[:20]))
+        self.assertNotIn("PlaybackElapsedTimeInMilliseconds", "\n".join(news))  # numbers: no text
+        self.assertNotIn("#PlaybackSpeed", self.report())
+        self.assertIn(f"PPS object {many}/location (", log)  # listed
+        self.assertNotIn(f"PPS object {many}/location [media]", log)  # not read
+        self.assertNotIn(f"PPS object {protocols}/com.bmw.a4a [media]", log)
+        self.assertEqual(log.count("cannot be listed"), 1)  # the missing root, once
 
     def test_the_drivers_choice_wins_and_car_data_is_read(self):
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))

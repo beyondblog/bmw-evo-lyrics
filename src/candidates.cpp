@@ -99,7 +99,9 @@ int Table::update(uint8_t source, const char* key, const char* value, uint64_t n
           (items_[k].score == items_[worst].score && items_[k].seen_ms < items_[worst].seen_ms))
         worst = static_cast<int>(k);
     }
-    if (worst < 0 || items_[worst].score > score) return -1;
+    /* Only a lower score makes room: equals would push each other out and
+     * come back as new for ever. */
+    if (worst < 0 || items_[worst].score >= score) return -1;
     slot = static_cast<size_t>(worst);
   } else {
     ++count_;

@@ -47,7 +47,7 @@ fonttools and pillow, `zstd`; `fonts-noto-cjk` to remake the fonts.
 make -C ../sdk toolchain                            # once
 make -j"$(nproc)" host test test-asan check-static-init
 make -j"$(nproc)" native native-check
-make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.2.1.nbt
+make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.2.2.nbt
 ```
 
 `make text` remakes `src/text.*` and the fonts from `text/*.txt` and
@@ -61,7 +61,7 @@ that has Compass needs no new key. `keys/` is ignored by git. A package built
 elsewhere can be signed again with only openssl:
 
 ```sh
-sh tools/resign.sh build/lyrics-0.2.1.nbt keys/compass-signing-key.pem
+sh tools/resign.sh build/lyrics-0.2.2.nbt keys/compass-signing-key.pem
 ```
 
 ## Licence

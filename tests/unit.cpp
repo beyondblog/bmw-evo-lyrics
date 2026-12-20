@@ -148,11 +148,29 @@ static void test_candidates() {
   CHECK(t.find("most 50.00.000 #1") < 0);
   CHECK(t.find("most 24.53.CE4 #1") >= 0);
   CHECK(t.update(kMost, "most 82.00.210 #1", "z", 6000) == -1); /* score 0: no room */
+  /* An equal score makes no room either: full of them, the newcomers stay
+   * out and the ones in stay in (seen on a car: they pushed each other out
+   * and came back as new every half second). */
+  CHECK(t.update(kMost, "most 50.00.FFF #1", "w", 7000) == -1);
+  CHECK(t.find("most 50.00.001 #1") >= 0);
+  CHECK(t.update(kMost, "most 50.00.001 #1", "v", 7100) == 1); /* those in still change */
   delete &t;
 }
 
 static void shown(const lyrics::Scroller& s, uint64_t now, char* out, size_t size) {
   piece(s.text(), s.at(now), out, size);
+}
+
+static void test_numeric() {
+  CHECK(lyrics::numeric("185136"));
+  CHECK(lyrics::numeric("1.00x"));
+  CHECK(lyrics::numeric("-3"));
+  CHECK(lyrics::numeric("0:42"));
+  CHECK(!lyrics::numeric(""));
+  CHECK(!lyrics::numeric("x"));
+  CHECK(!lyrics::numeric("1 bar"));
+  CHECK(!lyrics::numeric("Playing"));
+  CHECK(!lyrics::numeric("第1句"));
 }
 
 static void test_scroller() {
@@ -236,6 +254,7 @@ static void test_scroller() {
 
 int main() {
   test_split();
+  test_numeric();
   test_scroller();
   test_copy();
   test_extract();

@@ -192,6 +192,17 @@ size_t utf16_units(const char* utf8) {
   return units;
 }
 
+bool numeric(const char* text) {
+  bool digit = false;
+  for (const char* p = text; *p; ++p) {
+    if (*p >= '0' && *p <= '9')
+      digit = true;
+    else if (!strchr("+-.,: x", *p))
+      return false;
+  }
+  return digit;
+}
+
 bool is_ascii(const char* text) {
   for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p)
     if (*p < 0x20 || *p > 0x7E) return false;

@@ -19,6 +19,9 @@ namespace {
 /* The objects and paths worth reading: media, iAP2 (CarPlay), players. */
 const char* const kMediaWords =
     "iap|ipod|nowplay|carplay|media|mm-|mmrender|renderer|track|player|music|audio|metadata|song|title|playback|bluetooth|avrcp|a2dp";
+/* Of those, the ones that never hold a title (seen on a car: iAP2's
+ * protocol list, the phone's position and calls): listed, not read. */
+const char* const kNotMedia = "/config/|/location|/communications|/protocols";
 
 /* A short hex dump for the log. */
 void hex(const uint8_t* data, size_t len, char* out, size_t size) {
@@ -180,7 +183,7 @@ void PpsWatcher::walk(const char* dir, int depth, uint64_t now_ms) {
   if (depth > 6 || count_ >= kObjects) return;
   DIR* d = opendir(dir);
   if (!d) {
-    if (depth == 0) notes_->add(now_ms, "PPS: %s cannot be listed (%s)", dir, strerror(errno));
+    if (depth == 0 && !scanned_) notes_->add(now_ms, "PPS: %s cannot be listed (%s)", dir, strerror(errno));
     return;
   }
   for (struct dirent* e = readdir(d); e && count_ < kObjects; e = readdir(d)) {
@@ -199,7 +202,7 @@ void PpsWatcher::walk(const char* dir, int depth, uint64_t now_ms) {
       if (!strcmp(paths_[i], path)) known = true;
     if (known) continue;
     memcpy(paths_[count_], path, static_cast<size_t>(n) + 1);
-    const bool media = lyrics::contains_any(path, kMediaWords);
+    const bool media = lyrics::contains_any(path, kMediaWords) && !lyrics::contains_any(path, kNotMedia);
     /* Every object in the log; the first scan's in one list. */
     nbt::app::log_info("PPS object %s%s (%ld bytes)", path, media ? " [media]" : "", static_cast<long>(st.st_size));
     ++listed_;
@@ -294,6 +297,9 @@ void PpsWatcher::read_object(size_t index, uint64_t now_ms, bool first) {
     }
     if (!strcmp(a.encoding, "n") || !strcmp(a.encoding, "b")) continue; /* numbers and booleans */
     if (snprintf(key, sizeof(key), "pps %s#%s", path, a.name) <= 0) continue;
+    /* Numbers as text (a position, a count, a flag) under a name that is
+     * no title's: never lyrics. */
+    if (lyrics::numeric(a.value) && cand::score_of(cand::kPps, key) == 0) continue;
     const int r = table_->update(cand::kPps, key, a.value, now_ms);
     if (r == 2 && !first)
       notes_->add(now_ms, "new PPS text %s#%s: '%s'", path, a.name, a.value);

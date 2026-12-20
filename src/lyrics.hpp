@@ -22,6 +22,10 @@ void trim(char* text);
  * counts two). */
 size_t utf16_units(const char* utf8);
 
+/* True for a number written as text: digits with at most signs, points,
+ * colons, commas, spaces and an 'x' ("185136", "1.00x", "-3", "0:42"). */
+bool numeric(const char* text);
+
 /* True when every byte is printable ASCII (the cluster's Latin texts). */
 bool is_ascii(const char* text);
 

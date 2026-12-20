@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Lyrics for NBT Manager
+<p align="center"><img src="release/icon.svg" alt="" height="96"></p>
+
+<h1 align="center">Lyrics for NBT Manager</h1>
 
 The playing track's title on the instrument cluster of a BMW with an NBT Evo
 (iDrive 6) head unit. Phone music apps with "car lyrics" (CarPlay) send the
@@ -14,6 +16,15 @@ gives way to the car's navigation.
 
 > Modifying head-unit software can brick it: see [DISCLAIMER.md](DISCLAIMER.md).
 > Use it parked.
+
+On a BMW F30 (NBT Evo, 6WB cluster), with CarPlay and a music app's car
+lyrics on: the lyrics line on the cluster, and the music page on the screen
+(artwork, song, the previous and current lines, progress, a simulated
+waveform, previous / play-pause / next).
+
+![The lyrics line on the instrument cluster](docs/assets/car-cluster.jpg)
+
+![The music page on the head unit's screen](docs/assets/car-screen.jpg)
 
 ## How it finds the title
 

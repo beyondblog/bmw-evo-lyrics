@@ -27,20 +27,21 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 
 | 文件 | 用途 |
 | --- | --- |
-| `lyrics-0.1.0.nbt` | 安装包（用下面这把开发者密钥签名） |
-| `developer-public.pem` | 开发者公钥，指纹 `10fe a8ab 57d3 6eb0` |
-| `lyrics-signing-key.pem` | 私钥。**不要外传、不要提交到 git**。以后发更新版本必须用同一把私钥签名，请和 `compass-signing-key.pem` 放在一起保存 |
+| `lyrics-0.1.0.nbt` | 安装包（还没用你的密钥签名，先按下面第 1 步签一下） |
+| `tools/resign.sh` | 用指南针的私钥重新签名的脚本 |
+| `keys/compass-signing-key.pem` | 指南针的私钥，在你电脑上。**不要外传、不要提交到 git** |
 
-> 想用指南针那把密钥签名（车上就不用再加新密钥），在电脑上执行最后一节“重新打包”，
-> 把 `APP_KEY` 换成 `keys/compass-signing-key.pem`，`release/developer-public.pem` 换成指南针的公钥。
+和指南针用同一把开发者密钥（指纹 `2e7e 0e68 201e 965b`），车上已经加过，**不用再加密钥**。
 
 ## 步骤
 
-1. 车上已经装好 NBT Manager，手机 App 已和车配对。
-2. **添加开发者密钥（只需一次）**：把 `developer-public.pem` 传到手机。
-   手机 App：Car › Manage › Developer keys › Pick a key file，选中它，Send to the car。
-   车机会问是否添加，核对指纹是 `10fe a8ab 57d3 6eb0`，选 Yes。
-3. **安装**：把 `lyrics-0.1.0.nbt` 传到手机，在 App 里导入并安装。
+1. **在 Mac 上签名**（只用系统自带的 openssl，不需要 SDK）：
+   ```sh
+   sh resign.sh lyrics-0.1.0.nbt ~/路径/keys/compass-signing-key.pem
+   ```
+   输出 `lyrics-0.1.0-resigned.nbt: signed with the key 2e7e 0e68 201e 965b`，指纹对得上就对了。
+2. 车上已经装好 NBT Manager，手机 App 已和车配对，指南针的开发者密钥已经在车上（装指南针时加过）。
+3. **安装**：把 `lyrics-0.1.0-resigned.nbt` 传到手机，在 App 里导入并安装。
    车机的审核页会列出权限：后台运行、MOST 总线（接收所有消息，向 82/24/31/32 发送）、
    车辆数据（娱乐系统的文字）。确认安装。
 4. **先用演示模式确认仪表能显示**：设置 **Demo lyrics** 设为 on，启动 Lyrics。
@@ -118,7 +119,8 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 make -C ../sdk toolchain            # 只需一次
 make -j"$(nproc)" host test         # 电脑上的测试
 make -j"$(nproc)" native native-check
-make APP_KEY=keys/lyrics-signing-key.pem APP_VERSION=0.1.1 APP_SEQ=1001 package
+make APP_KEY=keys/compass-signing-key.pem APP_VERSION=0.1.1 APP_SEQ=1001 package
 ```
 
 `APP_SEQ` 每次发布必须比上一次大，车机才会当作更新。
+已经打好的包也可以只换签名：`sh tools/resign.sh build/lyrics-0.1.0.nbt keys/compass-signing-key.pem`。

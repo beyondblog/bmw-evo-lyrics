@@ -47,22 +47,22 @@ fonttools and pillow, `zstd`; `fonts-noto-cjk` to remake the fonts.
 make -C ../sdk toolchain                            # once
 make -j"$(nproc)" host test test-asan check-static-init
 make -j"$(nproc)" native native-check
-make APP_KEY=keys/lyrics-signing-key.pem package    # build/lyrics-0.1.0.nbt
+make APP_KEY=keys/compass-signing-key.pem package   # build/lyrics-0.1.0.nbt
 ```
 
 `make text` remakes `src/text.*` and the fonts from `text/*.txt` and
 `tools/lyrics_chars.txt`; `make notice` remakes `legal/NOTICE.txt`.
 
-### Your own key
+### The key
+
+Signed with the same developer key as bmw-evo-compass
+(`release/developer-public.pem`, fingerprint `2e7e 0e68 201e 965b`), so a car
+that has Compass needs no new key. `keys/` is ignored by git. A package built
+elsewhere can be signed again with only openssl:
 
 ```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out keys/lyrics-signing-key.pem  # keep it private
-openssl pkey -in keys/lyrics-signing-key.pem -pubout -out release/developer-public.pem
+sh tools/resign.sh build/lyrics-0.1.0.nbt keys/compass-signing-key.pem
 ```
-
-`keys/` is ignored by git. Add `release/developer-public.pem` on the car
-through the phone app (Car › Manage › Developer keys); a car accepts updates
-only with the key that signed the first install.
 
 ## Licence
 

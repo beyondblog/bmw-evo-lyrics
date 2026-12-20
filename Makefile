@@ -26,8 +26,8 @@ FORM ?= native
 BUILD_DIR ?= build
 OBJ_DIR := $(BUILD_DIR)/obj
 
-APP_VERSION ?= 0.3.4
-APP_SEQ ?= 3004
+APP_VERSION ?= 0.3.5
+APP_SEQ ?= 3005
 APP_KEY ?=
 # Sibling NBTFoundry checkouts; override as needed. The SDK is built into
 # $(BUILD_DIR)/sdk; the manager is only needed for packaging.

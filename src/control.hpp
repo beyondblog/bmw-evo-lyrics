@@ -113,6 +113,9 @@ class Controller {
   /* Learned by a press that worked: what iDrive is seen sending does not
    * replace it (on a car, its touches on CarPlay's screen did). */
   bool verified_[kKinds];
+  /* What the last play or pause asked for: 1 playing, 0 paused, -1 none. */
+  int expect_;
+  uint64_t expect_at_;
   unsigned tried_[kKinds];
   /* The press waiting for its effect. */
   bool pending_;

@@ -24,13 +24,15 @@ struct Candidate {
  * position, 24.70 434 op 3 with 00 00 00 01, from the HMI to CarPlay's
  * player; previous, by the same, a Decrement. */
 const uint16_t kTrackPosition = 0x434;
-/* Play and pause: iDrive was seen sending CCF "hu:play" (a string, its
- * first byte 01) when it went back to CarPlay, which then played; DeckStatus
- * 02 went out on a car and paused nothing. */
+/* Play and pause: CCF "hu:play" (a string, its first byte 01), which iDrive
+ * was seen sending when it went back to CarPlay, toggles on a car: each one
+ * sent paused or played, whichever the phone was not; "hu:pause" did
+ * nothing. So both send it, and only when the song is not already as asked
+ * (press()). DeckStatus 02 went out on a car and paused nothing. */
 const uint16_t kHeadUnitRequest = 0xCCF;
 const Candidate kPlayTries[] = {{kHeadUnitRequest, 0, 9, {0x01, 'h', 'u', ':', 'p', 'l', 'a', 'y', 0}},
                                 {kDeckStatus, 0, 1, {0x00}}};
-const Candidate kPauseTries[] = {{kHeadUnitRequest, 0, 10, {0x01, 'h', 'u', ':', 'p', 'a', 'u', 's', 'e', 0}},
+const Candidate kPauseTries[] = {{kHeadUnitRequest, 0, 9, {0x01, 'h', 'u', ':', 'p', 'l', 'a', 'y', 0}},
                                  {kDeckStatus, 0, 1, {0x01}},
                                  {kDeckStatus, 0, 1, {0x02}}};
 const Candidate kNextTries[] = {{kTrackPosition, 3, 4, {0, 0, 0, 1}},
@@ -67,8 +69,15 @@ bool same(const Command& a, const Command& b) {
 bool is_command(uint8_t op) { return op == 0 || op == 2 || op == 3 || op == 4 || op == 6 || op == 8; }
 
 /* iDrive's touches on CarPlay's screen, seen on a car: CD4 every 80 ms
- * while a finger is down (where), CD3 its state. */
-bool touch(uint16_t fkt) { return fkt == 0xCD3 || fkt == 0xCD4; }
+ * while a finger is down (where), CD3 its state. CD0 to CDF: what iDrive forwards to CarPlay from its touch screen and
+ * controller (CD3, CD4, CD5, CD7 seen on a car around changes of song). */
+bool carplay_input(uint16_t fkt) { return fkt >= 0xCD0 && fkt <= 0xCDF; }
+
+/* "hu:pause": sent by 0.3.4, it did nothing on a car. */
+bool dud(const Command& c) {
+  static const uint8_t kPause[] = {0x01, 'h', 'u', ':', 'p', 'a', 'u', 's', 'e', 0};
+  return c.fkt == 0xCCF && c.len == sizeof(kPause) && !memcmp(c.data, kPause, sizeof(kPause));
+}
 
 /* What can be learned as a press: a property set, stepped up or down. Not a
  * method's call (its first two bytes a handle that counts: iDrive's list
@@ -76,7 +85,7 @@ bool touch(uint16_t fkt) { return fkt == 0xCD3 || fkt == 0xCD4; }
  * nor CCF, iDrive's request for CarPlay's own screen ("nowplaying:"). */
 bool learnable(const Command& c) {
   if (c.op != 0 && c.op != 2 && c.op != 3 && c.op != 4) return false;
-  return c.fkt != 0xCCF && !(c.fkt >= 0xCA0 && c.fkt <= 0xCAF) && !(c.fkt >= 0xC76 && c.fkt <= 0xC79) && !touch(c.fkt);
+  return c.fkt != 0xCCF && !(c.fkt >= 0xCA0 && c.fkt <= 0xCAF) && !(c.fkt >= 0xC76 && c.fkt <= 0xC79) && !carplay_input(c.fkt);
 }
 
 }  // namespace
@@ -149,7 +158,7 @@ bool command_parse(const char* text, Command* out) {
 }
 
 Controller::Controller()
-    : send_(NULL), note_(NULL), context_(NULL), player_inst_(-1), player_addr_(0), seen_next_(0), heard_next_(0), changed_(false),
+    : send_(NULL), note_(NULL), context_(NULL), player_inst_(-1), player_addr_(0), seen_next_(0), heard_next_(0), changed_(false), expect_(-1), expect_at_(0),
       pending_(false), pending_kind_(kPlay), pending_guess_(false), pending_at_(0), pressed_at_(0), presses_(0),
       last_kind_(kPlay), last_result_(kIdle), have_last_(false) {
   memset(seen_, 0, sizeof(seen_));
@@ -182,7 +191,7 @@ void Controller::note(const char* format, ...) {
 
 void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t inst, uint16_t fkt, uint8_t op,
                          const uint8_t* data, size_t len, uint64_t now_ms) {
-  if (is_command(op) && fblock != 0x82 && !(fblock == kFBlock && fkt == 0xCD4)) {
+  if (is_command(op) && fblock != 0x82 && !(fblock == kFBlock && (fkt == 0xCD4 || fkt == 0xCD5))) {
     Heard& h = heard_[heard_next_];
     heard_next_ = (heard_next_ + 1) % kHeard;
     h.src = src;
@@ -210,7 +219,7 @@ void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t ins
   }
   /* Another client's command to the player. */
   if (player_inst_ < 0 || inst != player_inst_ || dst != player_addr_ || !is_command(op) || fkt < 0x100) return;
-  if (touch(fkt)) return; /* many a second while a finger is down */
+  if (carplay_input(fkt)) return; /* many a second while a finger is down */
   Seen& s = seen_[seen_next_];
   seen_next_ = (seen_next_ + 1) % kSeen;
   memset(&s, 0, sizeof(s));
@@ -308,10 +317,13 @@ void Controller::song(const State& now, uint64_t now_ms) {
   if (have_last_ && now.present && last_.present) {
     if (now.song != last_.song)
       event(2, now_ms);
-    else if (last_.playing && now.paused)
+    else if (last_.playing && now.paused) {
       event(0, now_ms);
-    else if (last_.paused && now.playing)
+      if (expect_ == 0) expect_ = -1;
+    } else if (last_.paused && now.playing) {
       event(1, now_ms);
+      if (expect_ == 1) expect_ = -1;
+    }
     else if (now.elapsed_ms + 4000 < last_.elapsed_ms && now.elapsed_ms < 3000)
       event(3, now_ms);
   }
@@ -348,6 +360,21 @@ void Controller::press(Kind kind, uint64_t now_ms) {
     last_result_ = kBusy;
     return;
   }
+  /* Play and pause toggle on a car: sent only when the song is not as
+   * asked, by what was asked last (for 3 s, the phone takes a second to
+   * tell) or else by what the phone says. */
+  if (kind == kPlay || kind == kPause) {
+    int playing = -1;
+    if (expect_ >= 0 && now_ms - expect_at_ < kVerifyMs)
+      playing = expect_;
+    else if (have_last_ && last_.present && (last_.playing || last_.paused))
+      playing = last_.playing ? 1 : 0;
+    if (playing == (kind == kPlay ? 1 : 0)) {
+      last_result_ = kIdle;
+      note("control %s: already %s, nothing sent", kind_name(kind), playing ? "playing" : "paused");
+      return;
+    }
+  }
   pressed_at_ = now_ms;
   const Command& c = *candidate(kind);
   char text[48];
@@ -360,6 +387,10 @@ void Controller::press(Kind kind, uint64_t now_ms) {
     return;
   }
   last_result_ = kSent;
+  if (kind == kPlay || kind == kPause) {
+    expect_ = kind == kPlay ? 1 : 0;
+    expect_at_ = now_ms;
+  }
   pending_ = true;
   pending_kind_ = kind;
   pending_command_ = c;
@@ -403,7 +434,10 @@ void Controller::load(const char* text) {
       if (space) {
         *space = 0;
         if (kind_from_name(line, &kind) && command_parse(space + 1, &c)) {
-          if (ok || learnable(c)) {
+          if (dud(c)) {
+            note("control %s: %s forgotten (did nothing on a car; \"hu:play\" toggles)", kind_name(kind), space + 1);
+            changed_ = true;
+          } else if (ok || learnable(c)) {
             commands_[kind] = c;
             learned_[kind] = true;
             verified_[kind] = ok;

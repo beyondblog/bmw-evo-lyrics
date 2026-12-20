@@ -465,9 +465,20 @@ static void test_control() {
   k->song(state(false, 1, 11000), 3500);
   CHECK(k->learned(control::kPause));
   CHECK(k->take_changed() && !k->take_changed());
-  /* A press of a learned command. */
+  /* Paused already: a pause sends nothing (play and pause toggle on a car). */
+  k->press(control::kPause, 3800);
+  CHECK(sent->count == 0 && k->last_result() == control::kIdle);
+  CHECK(strstr(sent->notes, "control pause: already paused, nothing sent"));
+  k->song(state(true, 1, 11000), 4000);
+  /* A press of a learned command; it works. */
   k->press(control::kPause, 5000);
   CHECK(sent->count == 1 && sent->inst == 0x70 && sent->last.fkt == 0x200 && sent->last.data[0] == 2);
+  /* Asked to pause a moment ago: another pause sends nothing, though the
+   * phone has not told yet (a second toggle would undo the first). */
+  k->press(control::kPause, 5400);
+  CHECK(sent->count == 1);
+  k->song(state(false, 1, 11000), 5500);
+  CHECK(k->last_result() == control::kWorked);
   /* Too soon after: busy. */
   k->press(control::kPlay, 5100);
   CHECK(k->last_result() == control::kBusy && sent->count == 1);
@@ -542,7 +553,10 @@ static void test_control() {
   CHECK(!car->learned(control::kPause));
   CHECK(strstr(sent->notes, "control pause: 200 0 02 forgotten (learned by watching, no effect)"));
   car->press(control::kPause, 26000);
-  CHECK(sent->last.fkt == 0xCCF && !memcmp(sent->last.data, "\x01hu:pause", 10));
+  CHECK(sent->last.fkt == 0xCCF && sent->last.len == 9 && !memcmp(sent->last.data, "\x01hu:play", 9));
+  /* 0.3.4's "hu:pause", kept as working by chance, is forgotten. */
+  car->load("pause CCF 0 0168753a706175736500 ok\n");
+  CHECK(strstr(sent->notes, "control pause: CCF 0 0168753a706175736500 forgotten (did nothing on a car"));
   /* What 0.3.2 kept from list reads is forgotten. */
   car->load("next CA3 6 019c000000020064\nprev 434 4 00000001\n");
   CHECK(car->learned(control::kPrev));
@@ -552,7 +566,7 @@ static void test_control() {
   /* Kept and read back. */
   char saved[256];
   k->save(saved, sizeof(saved));
-  CHECK(!strcmp(saved, "play CCF 0 0168753a706c617900 ok\npause 200 0 02\nnext C90 0 - ok\nprev 434 4 00000001 ok\n"));
+  CHECK(!strcmp(saved, "play CCF 0 0168753a706c617900 ok\npause 200 0 02 ok\nnext C90 0 - ok\nprev 434 4 00000001 ok\n"));
   control::Controller* again = new control::Controller;
   again->load(saved);
   char back[256];

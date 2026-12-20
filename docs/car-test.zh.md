@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# 上车测试指南（0.2.0）
+# 上车测试指南（0.2.1）
 
 > 开发者自签名版本。修改主机软件有变砖风险，请在驻车状态下测试。
 > 本应用只读取总线和车机里的文字，往仪表的导航绘图区写文字；
@@ -27,14 +27,14 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 
 | 文件 | 用途 |
 | --- | --- |
-| `lyrics-0.2.0.nbt` | 安装包，已用指南针的开发者密钥签名 |
+| `lyrics-0.2.1.nbt` | 安装包，已用指南针的开发者密钥签名 |
 
 和指南针用同一把开发者密钥（指纹 `2e7e 0e68 201e 965b`），车上已经加过，**不用再加密钥**。
 
 ## 步骤
 
 1. 车上已经装好 NBT Manager，手机 App 已和车配对，指南针的开发者密钥已经在车上（装指南针时加过）。
-2. **安装**：把 `lyrics-0.2.0.nbt` 传到手机，在 App 里导入并安装。
+2. **安装**：把 `lyrics-0.2.1.nbt` 传到手机，在 App 里导入并安装。
    车机的审核页会列出权限：后台运行、MOST 总线（接收所有消息，向 82/24/31/32 发送）、
    车辆数据（娱乐系统的文字）。确认安装。
 3. **先用演示模式确认仪表能显示**：设置 **Demo lyrics** 设为 on，启动 Lyrics。
@@ -79,7 +79,7 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 | Automatic source | auto | 自动选择时只考虑 most / pps / cds 中的一种 |
 | Cluster text field | top | 文字放在导航区的哪一行（top / middle / small） |
 | Width in Chinese chars | 9 | 仪表那一栏放得下几个汉字（英文字母和数字按半个汉字算）。超过就滚动。最后一个字被挡住就调小，右边空着就调大 |
-| Long lines | scroll | 放不下的长句：`scroll` 先停 1.2 秒，再每 0.4 秒向左移一个字，滚到句尾停 1.5 秒，然后从头再来；`fast` 每 0.25 秒一个字；`slow` 每 0.6 秒一个字；`pages` 不滚动，每 3 秒翻一页 |
+| Long lines | scroll | 放不下的长句：`scroll` 先停 1.2 秒，再每 0.4 秒向左移一个字，滚到句尾就停住，直到下一句（不循环）；`fast` 每 0.25 秒一个字；`slow` 每 0.6 秒一个字；`pages` 不滚动，每 3 秒翻一页，停在最后一页 |
 | When there is no title | blank | 歌名为空时清空仪表（blank）还是保留上一句（keep） |
 | Ask the media FBlocks | on | 每 20 秒主动向 24/31/32 询问曲目信息 |
 | Read PPS objects | on | 读 /pps |
@@ -112,8 +112,8 @@ Lyrics 做的就是**找到车机里的这个“歌名”**，然后用 HUDTermi
 make -C ../sdk toolchain            # 只需一次
 make -j"$(nproc)" host test         # 电脑上的测试
 make -j"$(nproc)" native native-check
-make APP_KEY=keys/compass-signing-key.pem APP_VERSION=0.2.1 APP_SEQ=2001 package
+make APP_KEY=keys/compass-signing-key.pem APP_VERSION=0.2.2 APP_SEQ=2002 package
 ```
 
 `APP_SEQ` 每次发布必须比上一次大，车机才会当作更新。
-已经打好的包也可以只换签名：`sh tools/resign.sh build/lyrics-0.2.0.nbt keys/compass-signing-key.pem`。
+已经打好的包也可以只换签名：`sh tools/resign.sh build/lyrics-0.2.1.nbt keys/compass-signing-key.pem`。

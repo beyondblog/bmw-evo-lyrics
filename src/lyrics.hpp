@@ -41,13 +41,12 @@ size_t split(const char* utf8, size_t max_units, Piece* pieces, size_t max_piece
 size_t cells(const char* utf8);
 
 /* How a line longer than the field moves: to the left a character at a
- * time (held at its start and at its end, then again from the start), or
- * in pages that follow one another. */
+ * time (held at its start first), or in pages that follow one another;
+ * either way once, its end then staying until the next line. */
 struct Motion {
   bool pages;
   uint32_t step_ms;       /* scrolling: from one character to the next */
   uint32_t hold_start_ms; /* scrolling: the start shown before it moves */
-  uint32_t hold_end_ms;   /* scrolling: the end shown before it starts again */
   uint32_t page_ms;       /* pages: each one shown */
 };
 
@@ -59,7 +58,7 @@ class Scroller {
   Scroller() : chars_(0), max_cells_(0), last_(0), pages_(0), start_ms_(0) {
     text_[0] = 0;
     motion_.pages = false;
-    motion_.step_ms = motion_.hold_start_ms = motion_.hold_end_ms = motion_.page_ms = 1000;
+    motion_.step_ms = motion_.hold_start_ms = motion_.page_ms = 1000;
   }
 
   /* A new line (or field or motion), shown from its start at `now_ms`. */

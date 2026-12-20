@@ -3,7 +3,7 @@
 (with the instrument cluster's terminal and a media FBlock that answers its
 questions), a PPS tree in a folder and car-data files: it finds the song's
 title wherever it arrives, shows it on the cluster, follows it line by line,
-scrolls a long line to the left (or shows it in pages), takes the driver's choice, gives way to the
+scrolls a long line to the left once (or shows it in pages), takes the driver's choice, gives way to the
 navigation and takes the panel off when it ends."""
 
 import os
@@ -276,12 +276,12 @@ class ServiceTest(unittest.TestCase):
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:9])))
         start = time.monotonic()
         texts = self.field_texts(bridge, 5.5)
-        frames = [text16(2, line[k:k + 9]) for k in range(1, 9)] + [text16(2, line[:9])]
-        self.assertEqual([d for _, d in texts][:len(frames)], frames, self.logged()[-2000:])
+        frames = [text16(2, line[k:k + 9]) for k in range(1, 9)]
+        # Once through to its end, which then stays: not again from the start.
+        self.assertEqual([d for _, d in texts], frames, self.logged()[-2000:])
         self.assertGreater(texts[0][0] - start, 0.9)  # held at its start first
-        steps = [b[0] - a[0] for a, b in zip(texts, texts[1:8])]
+        steps = [b[0] - a[0] for a, b in zip(texts, texts[1:])]
         self.assertTrue(all(0.15 < s < 0.5 for s in steps), steps)
-        self.assertGreater(texts[8][0] - texts[7][0], 1.2)  # held at its end
         self.assertIn(f"cluster text: '{line}' (34 cells, scrolls: 8 steps)", self.logged())
 
     def test_long_lines_in_pages(self):
@@ -294,7 +294,7 @@ class ServiceTest(unittest.TestCase):
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[8:16])), timeout=5)
         self.assertGreater(time.monotonic() - start, 2.5)
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[16:])), timeout=5)
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:8])), timeout=5)  # round again
+        self.assertEqual(self.field_texts(bridge, 4), [])  # the last page stays
 
     def test_the_drivers_choice_wins_and_car_data_is_read(self):
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))

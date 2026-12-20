@@ -160,7 +160,6 @@ class Lyrics {
     motion_.pages = false;
     motion_.step_ms = 400;
     motion_.hold_start_ms = 1200;
-    motion_.hold_end_ms = 1500;
     motion_.page_ms = 3000;
   }
 
@@ -252,7 +251,7 @@ class Lyrics {
     /* The demo: lines that fit, and one that scrolls through once. */
     static const char* const kDemo[] = {"演示：第一句歌词", "Demo: a short line", "第三句比较长，看看仪表上的文字向左滚动",
                                         "♪ 间奏 ♪"};
-    static const uint32_t kDemoMs[] = {4000, 4000, 9000, 3000};
+    static const uint32_t kDemoMs[] = {4000, 4000, 7000, 3000};
     if (demo_ && (!demo_at_ || now_ms - demo_at_ >= kDemoMs[(demo_line_ + 3) % 4])) {
       demo_at_ = now_ms;
       (void)table_.update(cand::kDemo, "demo lyrics", kDemo[demo_line_ % 4], now_ms);

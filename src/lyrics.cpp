@@ -353,7 +353,8 @@ Piece Scroller::at(uint64_t now_ms) const {
       Piece none = {0, 0};
       return none;
     }
-    const size_t k = pages_ == 1 ? 0 : static_cast<size_t>((t / motion_.page_ms) % pages_);
+    const uint64_t page = t / motion_.page_ms;
+    const size_t k = page < pages_ ? static_cast<size_t>(page) : pages_ - 1; /* the last one stays */
     Piece piece;
     size_t end = start_[page_end_[k]];
     while (end > start_[page_first_[k]] && text_[end - 1] == ' ') --end;
@@ -362,13 +363,10 @@ Piece Scroller::at(uint64_t now_ms) const {
     return piece;
   }
   if (!last_) return window(0);
-  const uint64_t cycle = static_cast<uint64_t>(motion_.hold_start_ms) +
-                         static_cast<uint64_t>(last_ - 1) * motion_.step_ms + motion_.hold_end_ms;
-  const uint64_t u = cycle ? t % cycle : 0;
   size_t first = 0;
-  if (u >= motion_.hold_start_ms) {
-    const uint64_t k = 1 + (u - motion_.hold_start_ms) / motion_.step_ms;
-    first = k < last_ ? static_cast<size_t>(k) : last_;
+  if (t >= motion_.hold_start_ms) {
+    const uint64_t k = 1 + (t - motion_.hold_start_ms) / motion_.step_ms;
+    first = k < last_ ? static_cast<size_t>(k) : last_; /* the end stays */
   }
   /* A position that starts on a space starts on the next character. */
   while (first < last_ && text_[start_[first]] == ' ') ++first;

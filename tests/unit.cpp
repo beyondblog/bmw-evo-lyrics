@@ -167,7 +167,6 @@ static void test_scroller() {
   m.pages = false;
   m.step_ms = 300;
   m.hold_start_ms = 1000;
-  m.hold_end_ms = 1500;
   m.page_ms = 3000;
   lyrics::Scroller* sp = new lyrics::Scroller;
   lyrics::Scroller& s = *sp;
@@ -195,9 +194,9 @@ static void test_scroller() {
   shown(s, 11600, out, sizeof(out));
   CHECK(!strcmp(out, "四五六七八九十甲乙")); /* the end */
   shown(s, 13000, out, sizeof(out));
-  CHECK(!strcmp(out, "四五六七八九十甲乙")); /* held at the end */
-  shown(s, 10000 + 1000 + 600 + 1500, out, sizeof(out));
-  CHECK(!strcmp(out, "一二三四五六七八九")); /* and again */
+  CHECK(!strcmp(out, "四五六七八九十甲乙")); /* the end stays */
+  shown(s, 99999, out, sizeof(out));
+  CHECK(!strcmp(out, "四五六七八九十甲乙")); /* not again from the start */
 
   /* Latin and Chinese mixed, a step that lands on a space skips it. */
   s.set("ab 你好世界再见朋友们", 18, m, 0);
@@ -220,7 +219,7 @@ static void test_scroller() {
   shown(s, 6000, out, sizeof(out));
   CHECK(!strcmp(out, "九十甲乙"));
   shown(s, 9000, out, sizeof(out));
-  CHECK(!strcmp(out, "一二三四"));
+  CHECK(!strcmp(out, "九十甲乙")); /* the last page stays */
   s.set("Demo: the second line of a song", 18, m, 0);
   shown(s, 0, out, sizeof(out));
   CHECK(!strcmp(out, "Demo: the second"));

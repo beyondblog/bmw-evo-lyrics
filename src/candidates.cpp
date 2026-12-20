@@ -123,10 +123,17 @@ int Table::choose(const char* chosen, Filter filter, uint64_t now_ms) const {
     const int i = find(chosen);
     if (i >= 0) return i;
   }
+  /* While the phone's title (iAP2, 100 and more) is there, it alone: empty
+   * for a moment between songs, it let a car show the player's binary
+   * fields in its place. */
+  bool phone = false;
+  for (size_t k = 0; k < count_; ++k)
+    if (items_[k].score >= 100 && allowed(filter, items_[k].source)) phone = true;
   int best = -1;
   for (size_t k = 0; k < count_; ++k) {
     const Candidate& c = items_[k];
     if (c.score <= 0 || !c.value[0] || !allowed(filter, c.source)) continue;
+    if (phone && c.score < 100) continue;
     if (best < 0) {
       best = static_cast<int>(k);
       continue;

@@ -430,12 +430,12 @@ class ServiceTest(unittest.TestCase):
         self.wait_logged("control pause: 200 0 02 (iDrive sent it, then paused), kept")
         self.assertEqual((self.dir / "data" / "controls").read_text(), "pause 200 0 02\n")
 
-        # Play: a candidate, and it works.
+        # Play: the first candidate, iDrive's "hu:play", and it works.
         press("play")
-        sent(0x200, b"\x00")
+        sent(0xCCF, b"\x01hu:play\x00")
         song("第一首", status="Playing")
         self.wait_logged("control play worked: playing after")
-        self.wait_logged("control play: 200 0 00 (it worked), kept")
+        self.wait_logged("control play: CCF 0 0168753a706c617900 (it worked), kept")
 
         # Next: iDrive's own on a car (the track position stepped up) does
         # nothing here, the second candidate works.
@@ -450,7 +450,7 @@ class ServiceTest(unittest.TestCase):
         while time.monotonic() < deadline and "next" not in (self.dir / "data" / "controls").read_text():
             time.sleep(0.05)
         self.assertEqual((self.dir / "data" / "controls").read_text(),
-                         "play 200 0 00\npause 200 0 02\nnext C90 0 -\n")
+                         "play CCF 0 0168753a706c617900 ok\npause 200 0 02\nnext C90 0 - ok\n")
         report = self.report()
         self.assertRegex(report, r"\nK\t\d+\tnext\tworked\t1\n")
 

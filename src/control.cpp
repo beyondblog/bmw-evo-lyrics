@@ -18,14 +18,21 @@ const uint64_t kVerifyMs = 3000, kLearnMs = 2500, kGapMs = 300;
 /* The candidates, in the order they are tried. */
 struct Candidate {
   uint16_t fkt;
-  uint8_t op, len, data[4];
+  uint8_t op, len, data[12];
 };
 /* Seen on a car (0.3.2's log): iDrive's next is an Increment of the track
  * position, 24.70 434 op 3 with 00 00 00 01, from the HMI to CarPlay's
  * player; previous, by the same, a Decrement. */
 const uint16_t kTrackPosition = 0x434;
-const Candidate kPlayTries[] = {{kDeckStatus, 0, 1, {0x00}}};
-const Candidate kPauseTries[] = {{kDeckStatus, 0, 1, {0x02}}, {kDeckStatus, 0, 1, {0x01}}};
+/* Play and pause: iDrive was seen sending CCF "hu:play" (a string, its
+ * first byte 01) when it went back to CarPlay, which then played; DeckStatus
+ * 02 went out on a car and paused nothing. */
+const uint16_t kHeadUnitRequest = 0xCCF;
+const Candidate kPlayTries[] = {{kHeadUnitRequest, 0, 9, {0x01, 'h', 'u', ':', 'p', 'l', 'a', 'y', 0}},
+                                {kDeckStatus, 0, 1, {0x00}}};
+const Candidate kPauseTries[] = {{kHeadUnitRequest, 0, 10, {0x01, 'h', 'u', ':', 'p', 'a', 'u', 's', 'e', 0}},
+                                 {kDeckStatus, 0, 1, {0x01}},
+                                 {kDeckStatus, 0, 1, {0x02}}};
 const Candidate kNextTries[] = {{kTrackPosition, 3, 4, {0, 0, 0, 1}},
                                 {kNextTrack, 0, 0, {0}},
                                 {kNextTrack, 0, 1, {0x01}},
@@ -39,7 +46,7 @@ struct Tries {
   const Candidate* list;
   unsigned count;
 };
-const Tries kTries[kKinds] = {{kPlayTries, 1}, {kPauseTries, 2}, {kNextTries, 4}, {kPrevTries, 4}};
+const Tries kTries[kKinds] = {{kPlayTries, 2}, {kPauseTries, 3}, {kNextTries, 4}, {kPrevTries, 4}};
 
 Command make(const Candidate& c) {
   Command out;
@@ -47,7 +54,7 @@ Command make(const Candidate& c) {
   out.fkt = c.fkt;
   out.op = c.op;
   out.len = c.len;
-  memcpy(out.data, c.data, sizeof(c.data));
+  memcpy(out.data, c.data, c.len);
   return out;
 }
 
@@ -59,13 +66,17 @@ bool same(const Command& a, const Command& b) {
  * Decrement; a method's Start, StartResult, StartResultAck, StartAck). */
 bool is_command(uint8_t op) { return op == 0 || op == 2 || op == 3 || op == 4 || op == 6 || op == 8; }
 
+/* iDrive's touches on CarPlay's screen, seen on a car: CD4 every 80 ms
+ * while a finger is down (where), CD3 its state. */
+bool touch(uint16_t fkt) { return fkt == 0xCD3 || fkt == 0xCD4; }
+
 /* What can be learned as a press: a property set, stepped up or down. Not a
  * method's call (its first two bytes a handle that counts: iDrive's list
  * reads, CA3, CA4, C76 to C79, seen on a car around every change of song),
  * nor CCF, iDrive's request for CarPlay's own screen ("nowplaying:"). */
 bool learnable(const Command& c) {
   if (c.op != 0 && c.op != 2 && c.op != 3 && c.op != 4) return false;
-  return c.fkt != 0xCCF && !(c.fkt >= 0xCA0 && c.fkt <= 0xCAF) && !(c.fkt >= 0xC76 && c.fkt <= 0xC79);
+  return c.fkt != 0xCCF && !(c.fkt >= 0xCA0 && c.fkt <= 0xCAF) && !(c.fkt >= 0xC76 && c.fkt <= 0xC79) && !touch(c.fkt);
 }
 
 }  // namespace
@@ -148,6 +159,7 @@ Controller::Controller()
   for (int k = 0; k < kKinds; ++k) {
     commands_[k] = make(kTries[k].list[0]);
     learned_[k] = false;
+    verified_[k] = false;
     tried_[k] = 0;
   }
 }
@@ -170,7 +182,7 @@ void Controller::note(const char* format, ...) {
 
 void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t inst, uint16_t fkt, uint8_t op,
                          const uint8_t* data, size_t len, uint64_t now_ms) {
-  if (is_command(op) && fblock != 0x82) {
+  if (is_command(op) && fblock != 0x82 && !(fblock == kFBlock && fkt == 0xCD4)) {
     Heard& h = heard_[heard_next_];
     heard_next_ = (heard_next_ + 1) % kHeard;
     h.src = src;
@@ -198,6 +210,7 @@ void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t ins
   }
   /* Another client's command to the player. */
   if (player_inst_ < 0 || inst != player_inst_ || dst != player_addr_ || !is_command(op) || fkt < 0x100) return;
+  if (touch(fkt)) return; /* many a second while a finger is down */
   Seen& s = seen_[seen_next_];
   seen_next_ = (seen_next_ + 1) % kSeen;
   memset(&s, 0, sizeof(s));
@@ -212,12 +225,20 @@ void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t ins
        len > sizeof(s.command.data) ? " (cut)" : "");
 }
 
-void Controller::learn(Kind kind, const Command& command, const char* how) {
+void Controller::learn(Kind kind, const Command& command, const char* how, bool verified) {
   char text[48];
   command_text(command, text, sizeof(text));
-  if (learned_[kind] && same(commands_[kind], command)) return;
+  if (learned_[kind] && same(commands_[kind], command)) {
+    if (verified && !verified_[kind]) {
+      verified_[kind] = true;
+      changed_ = true;
+    }
+    return;
+  }
+  if (verified_[kind] && !verified) return; /* what worked stays */
   commands_[kind] = command;
   learned_[kind] = true;
+  verified_[kind] = verified;
   changed_ = true;
   note("control %s: %s (%s), kept", kind_name(kind), text, how);
 }
@@ -237,7 +258,7 @@ void Controller::event(int what, uint64_t now_ms) {
       last_result_ = kWorked;
       note("control %s worked: %s after %u ms", kind_name(pending_kind_), kWhat[what],
            static_cast<unsigned>(now_ms - pending_at_));
-      if (pending_guess_) learn(pending_kind_, pending_command_, "it worked");
+      learn(pending_kind_, pending_command_, "it worked", true);
       return;
     }
   }
@@ -246,6 +267,11 @@ void Controller::event(int what, uint64_t now_ms) {
   for (size_t i = 0; i < kSeen; ++i) {
     Seen& s = seen_[(seen_next_ + kSeen - 1 - i) % kSeen];
     if (s.used || !s.at || now_ms - s.at > kLearnMs || !learnable(s.command)) continue;
+    /* Sent again and again: a stream, not a press. */
+    unsigned repeats = 0;
+    for (size_t j = 0; j < kSeen; ++j)
+      if (seen_[j].at && now_ms - seen_[j].at <= kLearnMs && seen_[j].command.fkt == s.command.fkt) ++repeats;
+    if (repeats >= 3) continue;
     Kind kind;
     if (what == 0)
       kind = kPause;
@@ -258,7 +284,8 @@ void Controller::event(int what, uint64_t now_ms) {
     s.used = true;
     char how[64];
     snprintf(how, sizeof(how), "iDrive sent it, then %s", kWhat[what]);
-    learn(kind, s.command, how);
+    if (verified_[kind]) continue;
+    learn(kind, s.command, how, false);
     return;
   }
 }
@@ -296,6 +323,12 @@ void Controller::song(const State& now, uint64_t now_ms) {
     char text[48];
     command_text(pending_command_, text, sizeof(text));
     if (pending_guess_) ++tried_[pending_kind_];
+    if (!pending_guess_ && !verified_[pending_kind_]) {
+      /* Learned by watching iDrive, never seen working: wrong. */
+      learned_[pending_kind_] = false;
+      changed_ = true;
+      note("control %s: %s forgotten (learned by watching, no effect)", kind_name(pending_kind_), text);
+    }
     const Tries& t = kTries[pending_kind_];
     if (!learned_[pending_kind_]) commands_[pending_kind_] = make(t.list[tried_[pending_kind_] % t.count]);
     note("control %s: no effect in 3 s (%s); next time %s", kind_name(pending_kind_), text,
@@ -341,7 +374,7 @@ size_t Controller::save(char* out, size_t size) const {
     if (!learned_[k]) continue;
     char text[48];
     command_text(commands_[k], text, sizeof(text));
-    const int n = snprintf(out + at, size - at, "%s %s\n", kind_name(k), text);
+    const int n = snprintf(out + at, size - at, "%s %s%s\n", kind_name(k), text, verified_[k] ? " ok" : "");
     if (n < 0 || at + static_cast<size_t>(n) >= size) break;
     at += static_cast<size_t>(n);
   }
@@ -352,7 +385,7 @@ void Controller::load(const char* text) {
   const char* p = text;
   while (p && *p) {
     const char* nl = strchr(p, '\n');
-    char line[64];
+    char line[96];
     const size_t n = nl ? static_cast<size_t>(nl - p) : strlen(p);
     if (n < sizeof(line)) {
       memcpy(line, p, n);
@@ -360,14 +393,22 @@ void Controller::load(const char* text) {
       char* space = strchr(line, ' ');
       Kind kind;
       Command c;
+      /* " ok": it worked once. */
+      bool ok = false;
+      const size_t len = strlen(line);
+      if (len > 3 && !strcmp(line + len - 3, " ok")) {
+        line[len - 3] = 0;
+        ok = true;
+      }
       if (space) {
         *space = 0;
         if (kind_from_name(line, &kind) && command_parse(space + 1, &c)) {
-          if (learnable(c)) {
+          if (ok || learnable(c)) {
             commands_[kind] = c;
             learned_[kind] = true;
+            verified_[kind] = ok;
           } else {
-            /* Learned by 0.3.1 or 0.3.2 from iDrive's list reads: wrong. */
+            /* Learned from iDrive's list reads or touches: wrong. */
             note("control %s: %s forgotten (not a press)", kind_name(kind), space + 1);
             changed_ = true;
           }

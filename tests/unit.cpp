@@ -136,6 +136,11 @@ static void test_candidates() {
    * and it did not (a car showed the navigation's texts). */
   CHECK(t.choose("", kAll, 2000) == 1);
   CHECK(score_of(kMost, "most 52.00.D01 #1") == 0);
+  /* Empty between songs: nothing, not the MOST text. */
+  CHECK(t.update(kPps, "pps /p/nowplaying#title", "", 1400) == 1);
+  CHECK(t.choose("", kAll, 2000) == -1);
+  CHECK(t.choose("", kOnlyMost, 2000) == 0);
+  CHECK(t.update(kPps, "pps /p/nowplaying#title", "pps", 1500) == 1);
   CHECK(score_of(kMost, "most E0.00.506 #1") == 0);
   CHECK(t.update(kPps, "pps /p/nowplaying#title", "pps 2", 2100) == 1);
   CHECK(t.choose("", kAll, 2200) == 1);
@@ -466,9 +471,9 @@ static void test_control() {
   /* Too soon after: busy. */
   k->press(control::kPlay, 5100);
   CHECK(k->last_result() == control::kBusy && sent->count == 1);
-  /* Play: the candidate, and it works. */
+  /* Play: the first candidate, iDrive's "hu:play", and it works. */
   k->press(control::kPlay, 6000);
-  CHECK(sent->count == 2 && sent->last.fkt == 0x200 && sent->last.data[0] == 0);
+  CHECK(sent->count == 2 && sent->last.fkt == 0xCCF && sent->last.len == 9 && !memcmp(sent->last.data, "\x01hu:play", 9));
   k->song(state(true, 1, 11000), 6500);
   CHECK(k->last_result() == control::kWorked && k->learned(control::kPlay));
   /* Next: iDrive's own (the track position stepped up), no effect this
@@ -507,6 +512,37 @@ static void test_control() {
   car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xCA4, 6, list, 8, 5000);
   car->song(state(false, 8, 0), 5100);
   CHECK(!car->learned(control::kPause));
+  /* What worked is not replaced by what iDrive is seen sending: a finger
+   * on CarPlay's screen (CD4, CD3) around a change of song, seen on a car. */
+  const uint8_t where[7] = {0x01, 0x01, 0x52, 0x01, 0xd2, 0x32, 0x01};
+  car->press(control::kPrev, 9000);
+  car->song(state(true, 9, 0), 9500);
+  CHECK(car->learned(control::kPrev));
+  for (int i = 0; i < 10; ++i) car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xCD4, 0, where, 7, 10000 + i * 80);
+  car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xCD3, 0, two, 1, 10500);
+  car->song(state(true, 9, 0), 10900);
+  car->song(state(true, 9, 9000), 11000);
+  car->song(state(true, 9, 100), 11100); /* the song from its start */
+  car->save(learned, sizeof(learned));
+  CHECK(strstr(learned, "prev 434 4 00000001 ok\n"));
+  car->song(state(false, 9, 100), 11500);
+  CHECK(!car->learned(control::kPause));
+  /* A command sent again and again is a stream, not a press. */
+  for (int i = 0; i < 4; ++i) car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xC55, 0, two, 1, 12000 + i * 100);
+  car->song(state(true, 9, 100), 12500);
+  CHECK(!car->learned(control::kPlay));
+  /* Learned by watching, then no effect: forgotten, the candidates again. */
+  car->on_most(0x201D, 0x2027, 0x24, 0x70, 0x200, 0, two, 1, 20000);
+  car->song(state(false, 9, 100), 20100);
+  CHECK(car->learned(control::kPause));
+  car->song(state(true, 9, 100), 21000);
+  car->press(control::kPause, 22000);
+  CHECK(sent->last.fkt == 0x200);
+  car->song(state(true, 9, 100), 25500);
+  CHECK(!car->learned(control::kPause));
+  CHECK(strstr(sent->notes, "control pause: 200 0 02 forgotten (learned by watching, no effect)"));
+  car->press(control::kPause, 26000);
+  CHECK(sent->last.fkt == 0xCCF && !memcmp(sent->last.data, "\x01hu:pause", 10));
   /* What 0.3.2 kept from list reads is forgotten. */
   car->load("next CA3 6 019c000000020064\nprev 434 4 00000001\n");
   CHECK(car->learned(control::kPrev));
@@ -516,7 +552,7 @@ static void test_control() {
   /* Kept and read back. */
   char saved[256];
   k->save(saved, sizeof(saved));
-  CHECK(!strcmp(saved, "play 200 0 00\npause 200 0 02\nnext C90 0 -\nprev 434 4 00000001\n"));
+  CHECK(!strcmp(saved, "play CCF 0 0168753a706c617900 ok\npause 200 0 02\nnext C90 0 - ok\nprev 434 4 00000001 ok\n"));
   control::Controller* again = new control::Controller;
   again->load(saved);
   char back[256];

@@ -35,7 +35,7 @@ struct Command {
   uint16_t fkt;
   uint8_t op;
   uint8_t len;
-  uint8_t data[8];
+  uint8_t data[16];
 };
 /* "200 0 02" (function, op, the bytes); "C90 0 -" without bytes. */
 void command_text(const Command& c, char* out, size_t size);
@@ -95,7 +95,7 @@ class Controller {
     bool used;
   };
   void note(const char* format, ...);
-  void learn(Kind kind, const Command& command, const char* how);
+  void learn(Kind kind, const Command& command, const char* how, bool verified);
   const Command* candidate(Kind kind) const;
   void event(int what, uint64_t now_ms); /* 0 paused, 1 playing, 2 another song, 3 the song again */
 
@@ -110,6 +110,9 @@ class Controller {
   size_t heard_next_;
   Command commands_[kKinds];
   bool learned_[kKinds], changed_;
+  /* Learned by a press that worked: what iDrive is seen sending does not
+   * replace it (on a car, its touches on CarPlay's screen did). */
+  bool verified_[kKinds];
   unsigned tried_[kKinds];
   /* The press waiting for its effect. */
   bool pending_;

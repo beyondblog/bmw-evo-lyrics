@@ -235,6 +235,146 @@ size_t split(const char* utf8, size_t max_units, Piece* pieces, size_t max_piece
   return count;
 }
 
+namespace {
+
+size_t cell_width(uint32_t cp) {
+  if (cp >= 0x1100 && cp <= 0x115F) return 2;              /* Hangul Jamo */
+  if (cp >= 0x2E80 && cp <= 0xA4CF && cp != 0x303F) return 2; /* CJK, kana, Yi */
+  if (cp >= 0xAC00 && cp <= 0xD7A3) return 2;              /* Hangul */
+  if (cp >= 0xF900 && cp <= 0xFAFF) return 2;              /* CJK compatibility */
+  if (cp >= 0xFE30 && cp <= 0xFE4F) return 2;              /* CJK forms */
+  if (cp >= 0xFF00 && cp <= 0xFF60) return 2;              /* full width */
+  if (cp >= 0xFFE0 && cp <= 0xFFE6) return 2;
+  if (cp >= 0x1F300 && cp <= 0x1FAFF) return 2;            /* pictographs */
+  if (cp >= 0x20000 && cp <= 0x3FFFD) return 2;            /* CJK extensions */
+  return 1;
+}
+
+}  // namespace
+
+size_t cells(const char* utf8) {
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8);
+  const size_t n = strlen(utf8);
+  size_t total = 0;
+  for (size_t i = 0; i < n;) {
+    uint32_t cp;
+    size_t k = decode(p + i, n - i, &cp);
+    if (!k) {
+      k = 1;
+      cp = '?';
+    }
+    total += cell_width(cp);
+    i += k;
+  }
+  return total;
+}
+
+void Scroller::set(const char* utf8, size_t max_cells, const Motion& motion, uint64_t now_ms) {
+  copy_text(text_, sizeof(text_), utf8);
+  trim(text_);
+  motion_ = motion;
+  if (!motion_.step_ms) motion_.step_ms = 1;
+  if (!motion_.page_ms) motion_.page_ms = 1;
+  max_cells_ = max_cells ? max_cells : 1;
+  start_ms_ = now_ms;
+  chars_ = 0;
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(text_);
+  const size_t n = strlen(text_);
+  size_t i = 0;
+  while (i < n && chars_ < kMaxChars) {
+    uint32_t cp;
+    size_t k = decode(p + i, n - i, &cp);
+    if (!k) {
+      k = 1;
+      cp = '?';
+    }
+    start_[chars_] = static_cast<uint16_t>(i);
+    cells_[chars_] = static_cast<uint8_t>(cell_width(cp));
+    ++chars_;
+    i += k;
+  }
+  text_[i] = 0; /* what did not fit left out */
+  start_[chars_] = static_cast<uint16_t>(i);
+
+  /* Scrolling: the first position whose rest fits; none when it all fits. */
+  last_ = 0;
+  size_t rest = 0;
+  for (size_t c = chars_; c-- > 0;) {
+    rest += cells_[c];
+    if (rest > max_cells_) {
+      last_ = c + 1;
+      break;
+    }
+  }
+  /* Pages: each one starts where the one before ended, past its spaces. */
+  pages_ = 0;
+  for (size_t c = 0; c < chars_ && pages_ < kMaxChars;) {
+    while (c < chars_ && text_[start_[c]] == ' ') ++c;
+    if (c >= chars_) break;
+    size_t used = 0, e = c, space = 0, space_used = 0;
+    while (e < chars_ && used + cells_[e] <= max_cells_) {
+      if (text_[start_[e]] == ' ') {
+        space = e;
+        space_used = used;
+      }
+      used += cells_[e++];
+    }
+    if (e == c) ++e; /* one character at least */
+    /* A word cut in two: the page ends at its last space instead, when
+     * that keeps at least half of it. */
+    if (e < chars_ && text_[start_[e]] != ' ' && space > c && space_used * 2 >= max_cells_) e = space;
+    page_first_[pages_] = static_cast<uint16_t>(c);
+    page_end_[pages_] = static_cast<uint16_t>(e);
+    ++pages_;
+    c = e;
+  }
+}
+
+Piece Scroller::window(size_t first) const {
+  Piece piece;
+  size_t used = 0, e = first;
+  while (e < chars_ && used + cells_[e] <= max_cells_) used += cells_[e++];
+  if (e == first && e < chars_) ++e; /* one character at least */
+  size_t end = start_[e];
+  while (end > start_[first] && text_[end - 1] == ' ') --end;
+  piece.at = start_[first];
+  piece.len = end - piece.at;
+  return piece;
+}
+
+Piece Scroller::at(uint64_t now_ms) const {
+  const uint64_t t = now_ms > start_ms_ ? now_ms - start_ms_ : 0;
+  if (!chars_) {
+    Piece none = {0, 0};
+    return none;
+  }
+  if (motion_.pages) {
+    if (!pages_) {
+      Piece none = {0, 0};
+      return none;
+    }
+    const size_t k = pages_ == 1 ? 0 : static_cast<size_t>((t / motion_.page_ms) % pages_);
+    Piece piece;
+    size_t end = start_[page_end_[k]];
+    while (end > start_[page_first_[k]] && text_[end - 1] == ' ') --end;
+    piece.at = start_[page_first_[k]];
+    piece.len = end - piece.at;
+    return piece;
+  }
+  if (!last_) return window(0);
+  const uint64_t cycle = static_cast<uint64_t>(motion_.hold_start_ms) +
+                         static_cast<uint64_t>(last_ - 1) * motion_.step_ms + motion_.hold_end_ms;
+  const uint64_t u = cycle ? t % cycle : 0;
+  size_t first = 0;
+  if (u >= motion_.hold_start_ms) {
+    const uint64_t k = 1 + (u - motion_.hold_start_ms) / motion_.step_ms;
+    first = k < last_ ? static_cast<size_t>(k) : last_;
+  }
+  /* A position that starts on a space starts on the next character. */
+  while (first < last_ && text_[start_[first]] == ' ') ++first;
+  return window(first);
+}
+
 size_t extract_strings(const uint8_t* data, size_t len, Found* out, size_t max) {
   size_t count = 0;
   /* MOST strings first. */

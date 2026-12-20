@@ -34,9 +34,9 @@ source|Automatic source|auto|auto,most,pps,cds
 --setting
 field|Cluster text field|top|top,middle,small
 --setting
-max_chars|Characters at a time|24|24,20,16,12
+width|Width in Chinese chars|9|9,8,10,7,11,12
 --setting
-page_secs|Seconds per part|3|3,2,4,5
+long|Long lines|scroll|scroll,fast,slow,pages
 --setting
 empty|When there is no title|blank|blank,keep
 --setting

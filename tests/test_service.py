@@ -3,7 +3,7 @@
 (with the instrument cluster's terminal and a media FBlock that answers its
 questions), a PPS tree in a folder and car-data files: it finds the song's
 title wherever it arrives, shows it on the cluster, follows it line by line,
-cuts a long line into parts, takes the driver's choice, gives way to the
+scrolls a long line to the left (or shows it in pages), takes the driver's choice, gives way to the
 navigation and takes the panel off when it ends."""
 
 import os
@@ -223,16 +223,16 @@ class ServiceTest(unittest.TestCase):
 
     def test_a_pps_title_on_the_plane_and_the_end_takes_it_off(self):
         (self.pps / "services/iap2/nowplaying").write_text(
-            pps_object("nowplaying", title=("", "Hello from the phone"), artist=("", "Someone"), duration=("n", "2000")))
+            pps_object("nowplaying", title=("", "Hello from a phone"), artist=("", "Someone"), duration=("n", "2000")))
         bridge = Bridge(self.PLANE)
         proc = self.launch(bridge, most_query="off")
-        seen = bridge.wait_for(lambda f, d: (f, d) == (0x210, latin(0x1A, "Hello from the phone")))
+        seen = bridge.wait_for(lambda f, d: (f, d) == (0x210, latin(0x1A, "Hello from a phone")))
         calls = [(f, d) for _, f, d in seen]
         self.assertIn((0x204, bytes([0, 0x17, 1])), calls)
         log = self.logged()
         self.assertIn(f"PPS object {self.pps}/services/iap2/nowplaying [media]", log)
         self.assertIn(f"PPS object {self.pps}/system/clock (", log)
-        self.assertIn("  | title::Hello from the phone", log)
+        self.assertIn("  | title::Hello from a phone", log)
         self.assertIn(f"showing source pps {self.pps}/services/iap2/nowplaying#title (automatic)", log)
         self.assertEqual(bridge.questions, [])  # setting Ask the media FBlocks off
 
@@ -258,17 +258,43 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(calls[-1], (0x204, bytes([0, 0x17, 0])))  # the panel off, last
         self.assertIn((0x210, latin(0x1A, "")), calls)
 
-    def test_a_long_line_is_shown_in_parts(self):
-        line = "这是一句非常非常长的歌词，用来测试仪表上的分页显示是否正常工作"
-        self.assertGreater(len(line), 24)
+    def field_texts(self, bridge, seconds):
+        """The field's texts the cluster got in `seconds`, each with its time, repeats left out."""
+        texts, end = [], time.monotonic() + seconds
+        while time.monotonic() < end:
+            for t, f, d in bridge.taken():
+                if f == 0x210 and d[:2] == bytes([0, 2]) and (not texts or texts[-1][1] != d):
+                    texts.append((t, d))
+            time.sleep(0.02)
+        return texts
+
+    def test_a_long_line_scrolls_to_the_left(self):
+        line = "这是一句很长很长的歌词用来测试滚动"  # 17 characters, the field 9 wide
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", line)))
         bridge = Bridge(self.CLASSIC)
-        self.launch(bridge, page_secs="2", max_chars="16")
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:16])))
+        self.launch(bridge, long="fast")  # 250 ms a step
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:9])))
         start = time.monotonic()
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[16:32])), timeout=5)
-        self.assertGreater(time.monotonic() - start, 1.5)
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:16])), timeout=5)  # round again
+        texts = self.field_texts(bridge, 5.5)
+        frames = [text16(2, line[k:k + 9]) for k in range(1, 9)] + [text16(2, line[:9])]
+        self.assertEqual([d for _, d in texts][:len(frames)], frames, self.logged()[-2000:])
+        self.assertGreater(texts[0][0] - start, 0.9)  # held at its start first
+        steps = [b[0] - a[0] for a, b in zip(texts, texts[1:8])]
+        self.assertTrue(all(0.15 < s < 0.5 for s in steps), steps)
+        self.assertGreater(texts[8][0] - texts[7][0], 1.2)  # held at its end
+        self.assertIn(f"cluster text: '{line}' (34 cells, scrolls: 8 steps)", self.logged())
+
+    def test_long_lines_in_pages(self):
+        line = "这是一句很长很长的歌词用来测试滚动"
+        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", line)))
+        bridge = Bridge(self.CLASSIC)
+        self.launch(bridge, long="pages", width="8")
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:8])))
+        start = time.monotonic()
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[8:16])), timeout=5)
+        self.assertGreater(time.monotonic() - start, 2.5)
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[16:])), timeout=5)
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:8])), timeout=5)  # round again
 
     def test_the_drivers_choice_wins_and_car_data_is_read(self):
         (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))
@@ -295,8 +321,11 @@ class ServiceTest(unittest.TestCase):
     def test_the_demo_shows_lines_by_themselves(self):
         bridge = Bridge(self.CLASSIC)
         self.launch(bridge, demo="on", pps="off", most_query="off")
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "演示：这是第一句歌词")))
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "Demo: the second line of")), timeout=6)
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "演示：第一句歌词")))
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "Demo: a short line")), timeout=6)
+        line = "第三句比较长，看看仪表上的文字向左滚动"
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:9])), timeout=6)
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[-9:])), timeout=8)  # through to its end
 
     def test_strings_anywhere_on_the_bus_are_candidates(self):
         """A message of any FBlock with a text in it: logged and kept, but not

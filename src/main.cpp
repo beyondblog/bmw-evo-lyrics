@@ -153,10 +153,15 @@ const char* source_tag(uint8_t source) {
 class Lyrics {
  public:
   Lyrics()
-      : lifecycle_(NULL), have_most_(false), demo_(false), memory_(true), blank_when_empty_(true), page_ms_(3000),
-        max_units_(24), filter_(cand::kAll), shown_index_(-1), piece_count_(0), page_(0), page_at_(0), demo_at_(0),
+      : lifecycle_(NULL), have_most_(false), demo_(false), memory_(true), blank_when_empty_(true), max_cells_(18),
+        filter_(cand::kAll), shown_index_(-1), fresh_(true), demo_at_(0),
         demo_line_(0), reported_at_(0), choice_at_(0) {
     chosen_[0] = value_[0] = piece_[0] = 0;
+    motion_.pages = false;
+    motion_.step_ms = 400;
+    motion_.hold_start_ms = 1200;
+    motion_.hold_end_ms = 1500;
+    motion_.page_ms = 3000;
   }
 
   void start(nbt::app::Lifecycle* lifecycle, uint64_t now_ms) {
@@ -191,20 +196,22 @@ class Lyrics {
     filter_ = !strcmp(source, "most") ? cand::kOnlyMost
                                       : !strcmp(source, "pps") ? cand::kOnlyPps
                                                                : !strcmp(source, "cds") ? cand::kOnlyCds : cand::kAll;
-    const int page = atoi(s.get("page_secs", "3"));
-    page_ms_ = static_cast<uint64_t>(page >= 1 && page <= 30 ? page : 3) * 1000;
-    const int units = atoi(s.get("max_chars", "24"));
-    max_units_ = static_cast<size_t>(units >= 4 && units <= 24 ? units : 24);
+    /* The field's width in Chinese characters (two cells each), at most the
+     * terminal's 24 units; how a longer line moves. */
+    const int width = atoi(s.get("width", "9"));
+    max_cells_ = static_cast<size_t>(width >= 4 && width <= 12 ? width : 9) * 2;
+    const char* longlines = s.get("long", "scroll");
+    motion_.pages = !strcmp(longlines, "pages");
+    motion_.step_ms = !strcmp(longlines, "fast") ? 250 : !strcmp(longlines, "slow") ? 600 : 400;
     blank_when_empty_ = strcmp(s.get("empty", "blank"), "keep") != 0;
     probe_.set_query(strcmp(s.get("most_query", "on"), "off") != 0);
     pps_.set_enabled(strcmp(s.get("pps", "on"), "off") != 0);
     demo_ = !strcmp(s.get("demo", "off"), "on");
     engine_.set_config(config, now_ms);
-    piece_count_ = 0; /* cut again */
-    value_[0] = 0;
-    nbt::app::log_info("settings: cluster %s, layout %s, field %s, source %s, page %d s, %u characters, empty %s, MOST questions %s, PPS %s, demo %s",
-                       config.enabled ? "on" : "off", layout, fieldname, source, static_cast<int>(page_ms_ / 1000),
-                       static_cast<unsigned>(max_units_), blank_when_empty_ ? "blank" : "keep",
+    fresh_ = true; /* the line set again */
+    nbt::app::log_info("settings: cluster %s, layout %s, field %s, source %s, %u characters wide, long lines %s, empty %s, MOST questions %s, PPS %s, demo %s",
+                       config.enabled ? "on" : "off", layout, fieldname, source, static_cast<unsigned>(max_cells_ / 2),
+                       longlines, blank_when_empty_ ? "blank" : "keep",
                        s.get("most_query", "on"), s.get("pps", "on"), demo_ ? "on" : "off");
   }
 
@@ -242,9 +249,11 @@ class Lyrics {
     pps_.tick(now_ms);
     cds_.tick(now_ms);
     read_choice(now_ms, false);
-    if (demo_ && (!demo_at_ || now_ms - demo_at_ >= 4000)) {
-      static const char* const kDemo[] = {"演示：这是第一句歌词", "Demo: the second line of a song",
-                                          "第三句比较长，用来看看仪表上的文字分页显示是否正常", "♪ 间奏 ♪"};
+    /* The demo: lines that fit, and one that scrolls through once. */
+    static const char* const kDemo[] = {"演示：第一句歌词", "Demo: a short line", "第三句比较长，看看仪表上的文字向左滚动",
+                                        "♪ 间奏 ♪"};
+    static const uint32_t kDemoMs[] = {4000, 4000, 9000, 3000};
+    if (demo_ && (!demo_at_ || now_ms - demo_at_ >= kDemoMs[(demo_line_ + 3) % 4])) {
       demo_at_ = now_ms;
       (void)table_.update(cand::kDemo, "demo lyrics", kDemo[demo_line_ % 4], now_ms);
       ++demo_line_;
@@ -255,7 +264,8 @@ class Lyrics {
     engine_.tick(now_ms);
   }
 
-  /* The chosen text into pieces the cluster takes, one shown at a time. */
+  /* The chosen text on the cluster: all of it when it fits the field, else
+   * moving to the left a character at a time (or in pages). */
   void show(uint64_t now_ms) {
     const int i = table_.choose(chosen_, filter_, now_ms);
     const char* value = i >= 0 ? table_.at(static_cast<size_t>(i)).value : "";
@@ -265,20 +275,18 @@ class Lyrics {
         notes_.add(now_ms, "showing source %s%s", table_.at(static_cast<size_t>(i)).key, chosen_[0] ? "" : " (automatic)");
     }
     if (!value[0] && !blank_when_empty_ && value_[0]) return; /* the last text stays */
-    if (strcmp(value, value_) != 0 || !piece_count_) {
+    if (fresh_ || strcmp(value, value_) != 0) {
+      fresh_ = false;
       lyrics::copy_text(value_, sizeof(value_), value);
-      piece_count_ = lyrics::split(value_, max_units_, pieces_, kPieces);
-      page_ = 0;
-      page_at_ = now_ms;
-      if (value_[0]) nbt::app::log_info("cluster text: '%s' (%u pieces)", value_, static_cast<unsigned>(piece_count_));
-    } else if (piece_count_ > 1 && now_ms - page_at_ >= page_ms_) {
-      page_ = (page_ + 1) % piece_count_;
-      page_at_ = now_ms;
+      scroller_.set(value_, max_cells_, motion_, now_ms);
+      if (value_[0])
+        nbt::app::log_info("cluster text: '%s' (%u cells, %s %u steps)", value_,
+                           static_cast<unsigned>(lyrics::cells(scroller_.text())),
+                           !scroller_.moves() ? "fits:" : motion_.pages ? "pages:" : "scrolls:",
+                           static_cast<unsigned>(scroller_.steps()));
     }
-    if (piece_count_)
-      lyrics::copy_text(piece_, sizeof(piece_), value_ + pieces_[page_].at, pieces_[page_].len);
-    else
-      piece_[0] = 0;
+    const lyrics::Piece part = scroller_.at(now_ms);
+    lyrics::copy_text(piece_, sizeof(piece_), scroller_.text() + part.at, part.len);
     engine_.set_text(piece_);
   }
 
@@ -352,7 +360,6 @@ class Lyrics {
   }
 
  private:
-  enum { kPieces = 8 };
   nbt::app::Lifecycle* lifecycle_;
   cluster::Engine engine_;
   MostPort port_;
@@ -362,14 +369,14 @@ class Lyrics {
   sources::PpsWatcher pps_;
   sources::CdsWatcher cds_;
   bool have_most_, demo_, memory_, blank_when_empty_;
-  uint64_t page_ms_;
-  size_t max_units_;
+  size_t max_cells_;
+  lyrics::Motion motion_;
+  lyrics::Scroller scroller_;
   cand::Filter filter_;
   int shown_index_;
   char chosen_[cand::kKey], value_[cand::kValue], piece_[cand::kValue];
-  lyrics::Piece pieces_[kPieces];
-  size_t piece_count_, page_;
-  uint64_t page_at_, demo_at_;
+  bool fresh_;
+  uint64_t demo_at_;
   unsigned demo_line_;
   uint64_t reported_at_, choice_at_;
 };

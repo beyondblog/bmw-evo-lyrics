@@ -36,6 +36,57 @@ struct Piece {
  * most `max_pieces`; the last then ends with the text cut short. */
 size_t split(const char* utf8, size_t max_units, Piece* pieces, size_t max_pieces);
 
+/* The width of a text in the cluster's field, in cells: two for a Chinese,
+ * Japanese, Korean or full-width character, one for any other. */
+size_t cells(const char* utf8);
+
+/* How a line longer than the field moves: to the left a character at a
+ * time (held at its start and at its end, then again from the start), or
+ * in pages that follow one another. */
+struct Motion {
+  bool pages;
+  uint32_t step_ms;       /* scrolling: from one character to the next */
+  uint32_t hold_start_ms; /* scrolling: the start shown before it moves */
+  uint32_t hold_end_ms;   /* scrolling: the end shown before it starts again */
+  uint32_t page_ms;       /* pages: each one shown */
+};
+
+/* The part of a line shown at a given time in a field `max_cells` wide. */
+class Scroller {
+ public:
+  static const size_t kMaxChars = 200;
+
+  Scroller() : chars_(0), max_cells_(0), last_(0), pages_(0), start_ms_(0) {
+    text_[0] = 0;
+    motion_.pages = false;
+    motion_.step_ms = motion_.hold_start_ms = motion_.hold_end_ms = motion_.page_ms = 1000;
+  }
+
+  /* A new line (or field or motion), shown from its start at `now_ms`. */
+  void set(const char* utf8, size_t max_cells, const Motion& motion, uint64_t now_ms);
+  /* The part shown at `now_ms`, as bytes of text(). */
+  Piece at(uint64_t now_ms) const;
+  const char* text() const { return text_; }
+  /* True when the line is wider than the field. */
+  bool moves() const { return last_ > 0; }
+  /* The positions it scrolls through after the first, or its pages after the first. */
+  size_t steps() const { return motion_.pages ? (pages_ ? pages_ - 1 : 0) : last_; }
+
+ private:
+  Piece window(size_t first) const; /* from character `first`, as many as fit */
+
+  char text_[kMaxChars * 4 + 1];
+  uint16_t start_[kMaxChars + 1]; /* each character's first byte; the end last */
+  uint8_t cells_[kMaxChars];
+  size_t chars_, max_cells_;
+  size_t last_;                     /* scrolling: the first character of the last position */
+  uint16_t page_first_[kMaxChars];  /* pages: each one's first character */
+  uint16_t page_end_[kMaxChars];    /* and the character after its last */
+  size_t pages_;
+  Motion motion_;
+  uint64_t start_ms_;
+};
+
 /* A string found in a binary payload. */
 struct Found {
   size_t at;        /* where it starts (its encoding byte, if any) */

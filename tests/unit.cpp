@@ -151,8 +151,93 @@ static void test_candidates() {
   delete &t;
 }
 
+static void shown(const lyrics::Scroller& s, uint64_t now, char* out, size_t size) {
+  piece(s.text(), s.at(now), out, size);
+}
+
+static void test_scroller() {
+  char out[256];
+  CHECK(lyrics::cells("") == 0);
+  CHECK(lyrics::cells("abc") == 3);
+  CHECK(lyrics::cells("你好 world") == 10);
+  CHECK(lyrics::cells("\xEF\xBC\x8C") == 2); /* a full-width comma */
+  CHECK(lyrics::cells("\xE2\x99\xAA") == 1); /* a note sign */
+
+  lyrics::Motion m;
+  m.pages = false;
+  m.step_ms = 300;
+  m.hold_start_ms = 1000;
+  m.hold_end_ms = 1500;
+  m.page_ms = 3000;
+  lyrics::Scroller* sp = new lyrics::Scroller;
+  lyrics::Scroller& s = *sp;
+
+  /* A line that fits: all of it, always. */
+  s.set("短句", 18, m, 0);
+  CHECK(!s.moves());
+  shown(s, 0, out, sizeof(out));
+  CHECK(!strcmp(out, "短句"));
+  shown(s, 99999, out, sizeof(out));
+  CHECK(!strcmp(out, "短句"));
+
+  /* Twelve characters in a field of nine: three steps to the left. */
+  s.set("一二三四五六七八九十甲乙", 18, m, 10000);
+  CHECK(s.moves());
+  CHECK(s.steps() == 3);
+  shown(s, 10000, out, sizeof(out));
+  CHECK(!strcmp(out, "一二三四五六七八九"));
+  shown(s, 10999, out, sizeof(out));
+  CHECK(!strcmp(out, "一二三四五六七八九")); /* held at the start */
+  shown(s, 11000, out, sizeof(out));
+  CHECK(!strcmp(out, "二三四五六七八九十"));
+  shown(s, 11300, out, sizeof(out));
+  CHECK(!strcmp(out, "三四五六七八九十甲"));
+  shown(s, 11600, out, sizeof(out));
+  CHECK(!strcmp(out, "四五六七八九十甲乙")); /* the end */
+  shown(s, 13000, out, sizeof(out));
+  CHECK(!strcmp(out, "四五六七八九十甲乙")); /* held at the end */
+  shown(s, 10000 + 1000 + 600 + 1500, out, sizeof(out));
+  CHECK(!strcmp(out, "一二三四五六七八九")); /* and again */
+
+  /* Latin and Chinese mixed, a step that lands on a space skips it. */
+  s.set("ab 你好世界再见朋友们", 18, m, 0);
+  CHECK(s.moves());
+  shown(s, 0, out, sizeof(out));
+  CHECK(!strcmp(out, "ab 你好世界再见朋")); /* 3+14 cells: the next one would make 19 */
+  shown(s, 1000, out, sizeof(out));
+  CHECK(!strcmp(out, "b 你好世界再见朋友"));
+  shown(s, 1300, out, sizeof(out));
+  CHECK(!strcmp(out, "你好世界再见朋友们"));
+
+  /* Pages: one after the other. */
+  m.pages = true;
+  s.set("一二三四五六七八九十甲乙", 8, m, 0);
+  CHECK(s.steps() == 2);
+  shown(s, 0, out, sizeof(out));
+  CHECK(!strcmp(out, "一二三四"));
+  shown(s, 3000, out, sizeof(out));
+  CHECK(!strcmp(out, "五六七八"));
+  shown(s, 6000, out, sizeof(out));
+  CHECK(!strcmp(out, "九十甲乙"));
+  shown(s, 9000, out, sizeof(out));
+  CHECK(!strcmp(out, "一二三四"));
+  s.set("Demo: the second line of a song", 18, m, 0);
+  shown(s, 0, out, sizeof(out));
+  CHECK(!strcmp(out, "Demo: the second"));
+  shown(s, 3000, out, sizeof(out));
+  CHECK(!strcmp(out, "line of a song"));
+
+  /* Nothing. */
+  s.set("   ", 18, m, 0);
+  CHECK(!s.moves());
+  shown(s, 0, out, sizeof(out));
+  CHECK(!strcmp(out, ""));
+  delete sp;
+}
+
 int main() {
   test_split();
+  test_scroller();
   test_copy();
   test_extract();
   test_pps_json();

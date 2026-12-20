@@ -335,7 +335,12 @@ class Lyrics {
         if (sscanf(text, "%llu %15s", &stamp, name) == 2 && stamp != command_stamp_) {
           command_stamp_ = stamp;
           /* The same clock: a press older than 2 s is not done now. */
-          if (control::kind_from_name(name, &kind) && stamp + 2000 >= now_ms)
+          if (!control::kind_from_name(name, &kind))
+            notes_.add(now_ms, "button from the screen: '%s'?", name);
+          else if (stamp + 2000 < now_ms)
+            notes_.add(now_ms, "button from the screen: %s, %llu ms old: not done", name,
+                       static_cast<unsigned long long>(now_ms - stamp));
+          else
             control_.press(kind, now_ms);
         }
       }
@@ -580,8 +585,12 @@ int main(int argc, char** argv) {
         } else {
           char path[300], text[48];
           command_path(lifecycle, path, sizeof(path));
-          snprintf(text, sizeof(text), "%llu %s\n", static_cast<unsigned long long>(now), control::kind_name(kind));
-          write_file(path, text);
+          const int n = snprintf(text, sizeof(text), "%llu %s\n", static_cast<unsigned long long>(now),
+                                 control::kind_name(kind));
+          /* In place: /dev/shmem renames nothing (0.3.1 and 0.3.2's presses
+           * never reached the service on a car). */
+          if (!write_in_place(path, text, static_cast<size_t>(n)))
+            nbt::app::log_info("button: cannot hand it to the service: %s: %s", path, strerror(errno));
         }
         read_at = 0; /* the report at once */
       }

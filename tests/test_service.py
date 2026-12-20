@@ -404,11 +404,11 @@ class ServiceTest(unittest.TestCase):
         def press(kind):
             (self.dir / "data" / "command").write_text(f"{int(time.monotonic() * 1000)} {kind}\n")
 
-        def sent(fkt, data, timeout=5.0):
+        def sent(fkt, data, op=0, timeout=5.0):
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 with bridge.lock:
-                    if (0x24, 0x70, fkt, 0, data) in bridge.sends:
+                    if (0x24, 0x70, fkt, op, data) in bridge.sends:
                         return
                 time.sleep(0.05)
             self.fail(f"24.70.{fkt:03X} {data.hex()} not sent: {bridge.sends}\n" + self.logged()[-2000:])
@@ -437,19 +437,20 @@ class ServiceTest(unittest.TestCase):
         self.wait_logged("control play worked: playing after")
         self.wait_logged("control play: 200 0 00 (it worked), kept")
 
-        # Next: the first candidate does nothing, the second works.
+        # Next: iDrive's own on a car (the track position stepped up) does
+        # nothing here, the second candidate works.
+        press("next")
+        sent(0x434, b"\x00\x00\x00\x01", op=3)
+        self.wait_logged("control next: no effect in 3 s (434 3 00000001); next time another command", timeout=6)
         press("next")
         sent(0xC90, b"")
-        self.wait_logged("control next: no effect in 3 s (C90 0 -); next time another command", timeout=6)
-        press("next")
-        sent(0xC90, b"\x01")
         song("第二首")
         self.wait_logged("control next worked: another song after")
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and "next" not in (self.dir / "data" / "controls").read_text():
             time.sleep(0.05)
         self.assertEqual((self.dir / "data" / "controls").read_text(),
-                         "play 200 0 00\npause 200 0 02\nnext C90 0 01\n")
+                         "play 200 0 00\npause 200 0 02\nnext C90 0 -\n")
         report = self.report()
         self.assertRegex(report, r"\nK\t\d+\tnext\tworked\t1\n")
 

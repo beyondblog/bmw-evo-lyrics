@@ -132,8 +132,11 @@ static void test_candidates() {
   CHECK(t.update(kMost, "most 24.53.CE4 #1", "two", 1200) == 1);
   CHECK(t.at(0).changes == 1);
   CHECK(t.update(kPps, "pps /p/nowplaying#title", "pps", 1300) == 2);
-  /* The PPS title scores higher, but the MOST text changed lately. */
-  CHECK(t.choose("", kAll, 2000) == 0);
+  /* The phone's title wins at once, though the MOST text changed lately
+   * and it did not (a car showed the navigation's texts). */
+  CHECK(t.choose("", kAll, 2000) == 1);
+  CHECK(score_of(kMost, "most 52.00.D01 #1") == 0);
+  CHECK(score_of(kMost, "most E0.00.506 #1") == 0);
   CHECK(t.update(kPps, "pps /p/nowplaying#title", "pps 2", 2100) == 1);
   CHECK(t.choose("", kAll, 2200) == 1);
   CHECK(t.choose("", kOnlyMost, 2200) == 0);
@@ -468,26 +471,52 @@ static void test_control() {
   CHECK(sent->count == 2 && sent->last.fkt == 0x200 && sent->last.data[0] == 0);
   k->song(state(true, 1, 11000), 6500);
   CHECK(k->last_result() == control::kWorked && k->learned(control::kPlay));
-  /* Next: no effect, then another candidate, which works. */
+  /* Next: iDrive's own (the track position stepped up), no effect this
+   * time, then the next candidate, which works. */
   k->press(control::kNext, 8000);
-  CHECK(sent->last.fkt == 0xC90 && sent->last.len == 0);
+  CHECK(sent->last.fkt == 0x434 && sent->last.op == 3 && sent->last.len == 4 && sent->last.data[3] == 1);
   k->song(state(true, 1, 13000), 11500);
   CHECK(k->last_result() == control::kNoEffect && !k->learned(control::kNext));
   k->press(control::kNext, 12000);
-  CHECK(sent->last.fkt == 0xC90 && sent->last.len == 1 && sent->last.data[0] == 1);
+  CHECK(sent->last.fkt == 0xC90 && sent->last.len == 0);
   k->song(state(true, 2, 500), 12600);
   CHECK(k->last_result() == control::kWorked && k->learned(control::kNext));
   /* Previous: the same song from its start counts. */
   k->press(control::kPrev, 20000);
-  CHECK(sent->last.fkt == 0xC91);
+  CHECK(sent->last.fkt == 0x434 && sent->last.op == 4 && sent->last.len == 4);
   k->song(state(true, 2, 8000), 20100);
   k->song(state(true, 2, 300), 20400);
   CHECK(k->last_result() == control::kWorked && k->learned(control::kPrev));
+  /* iDrive's list reads around a change (a method's call) are not learned;
+   * its step of the track position is. */
+  control::Controller* car = new control::Controller;
+  car->init(&fake_send, &fake_note, sent);
+  car->on_most(0x2027, 0x2024, 0x24, 0x70, 0xC8E, 0xC, none, 1, 100);
+  car->song(state(true, 7, 1000), 200);
+  const uint8_t list[8] = {0x01, 0x02, 0, 0, 0, 0x02, 0, 0x64};
+  const uint8_t step[4] = {0, 0, 0, 1};
+  car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xCA3, 6, list, 8, 900);
+  car->on_most(0x201D, 0x2027, 0x24, 0x70, 0x434, 3, step, 4, 1000);
+  car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xCA3, 6, list, 8, 1800);
+  car->song(state(true, 8, 0), 1900);
+  CHECK(car->learned(control::kNext));
+  char learned[256];
+  car->save(learned, sizeof(learned));
+  CHECK(strstr(learned, "next 434 3 00000001\n"));
+  /* A song changed after only list reads: nothing learned. */
+  car->on_most(0x201D, 0x2027, 0x24, 0x70, 0xCA4, 6, list, 8, 5000);
+  car->song(state(false, 8, 0), 5100);
+  CHECK(!car->learned(control::kPause));
+  /* What 0.3.2 kept from list reads is forgotten. */
+  car->load("next CA3 6 019c000000020064\nprev 434 4 00000001\n");
+  CHECK(car->learned(control::kPrev));
+  CHECK(strstr(sent->notes, "control next: CA3 6 019c000000020064 forgotten (not a press)"));
+  delete car;
 
   /* Kept and read back. */
   char saved[256];
   k->save(saved, sizeof(saved));
-  CHECK(!strcmp(saved, "play 200 0 00\npause 200 0 02\nnext C90 0 01\nprev C91 0 -\n"));
+  CHECK(!strcmp(saved, "play 200 0 00\npause 200 0 02\nnext C90 0 -\nprev 434 4 00000001\n"));
   control::Controller* again = new control::Controller;
   again->load(saved);
   char back[256];

@@ -52,7 +52,9 @@ int score_of(uint8_t source, const char* key) {
       if (fb == 0x24 && fkt == 0x434) return 90 + first;
       if (fb == 0x24) return 60 + first;
       if (fb == 0x31 || fb == 0x32) return 55 + first;
-      return 30 + first;
+      /* Seen on a car: the navigation's (52) and others' texts, paths and
+       * settings, changing more often than the song. Listed, never chosen. */
+      return 0;
     }
     case kCds:
       if (titled) return 70;
@@ -130,6 +132,13 @@ int Table::choose(const char* chosen, Filter filter, uint64_t now_ms) const {
       continue;
     }
     const Candidate& b = items_[best];
+    /* The phone's title (iAP2, 100 and more) wins over any lower score,
+     * changed or not: a car showed the navigation's texts, which changed,
+     * in place of the lyrics line, which had not yet. */
+    if ((c.score >= 100 || b.score >= 100) && c.score != b.score) {
+      if (c.score > b.score) best = static_cast<int>(k);
+      continue;
+    }
     const bool c_fresh = now_ms - c.changed_ms < 600000 && c.changes > 0;
     const bool b_fresh = now_ms - b.changed_ms < 600000 && b.changes > 0;
     if (c_fresh != b_fresh) {

@@ -18,18 +18,28 @@ const uint64_t kVerifyMs = 3000, kLearnMs = 2500, kGapMs = 300;
 /* The candidates, in the order they are tried. */
 struct Candidate {
   uint16_t fkt;
-  uint8_t op, len, byte;
+  uint8_t op, len, data[4];
 };
-const Candidate kPlayTries[] = {{kDeckStatus, 0, 1, 0x00}};
-const Candidate kPauseTries[] = {{kDeckStatus, 0, 1, 0x02}, {kDeckStatus, 0, 1, 0x01}};
-const Candidate kNextTries[] = {{kNextTrack, 0, 0, 0}, {kNextTrack, 0, 1, 0x01}, {kDeckStatus, 3, 0, 0}};
-const Candidate kPrevTries[] = {{kPreviousTrack, 0, 0, 0}, {kPreviousTrack, 0, 1, 0x01}, {kDeckStatus, 4, 0, 0}};
+/* Seen on a car (0.3.2's log): iDrive's next is an Increment of the track
+ * position, 24.70 434 op 3 with 00 00 00 01, from the HMI to CarPlay's
+ * player; previous, by the same, a Decrement. */
+const uint16_t kTrackPosition = 0x434;
+const Candidate kPlayTries[] = {{kDeckStatus, 0, 1, {0x00}}};
+const Candidate kPauseTries[] = {{kDeckStatus, 0, 1, {0x02}}, {kDeckStatus, 0, 1, {0x01}}};
+const Candidate kNextTries[] = {{kTrackPosition, 3, 4, {0, 0, 0, 1}},
+                                {kNextTrack, 0, 0, {0}},
+                                {kNextTrack, 0, 1, {0x01}},
+                                {kDeckStatus, 3, 0, {0}}};
+const Candidate kPrevTries[] = {{kTrackPosition, 4, 4, {0, 0, 0, 1}},
+                                {kPreviousTrack, 0, 0, {0}},
+                                {kPreviousTrack, 0, 1, {0x01}},
+                                {kDeckStatus, 4, 0, {0}}};
 
 struct Tries {
   const Candidate* list;
   unsigned count;
 };
-const Tries kTries[kKinds] = {{kPlayTries, 1}, {kPauseTries, 2}, {kNextTries, 3}, {kPrevTries, 3}};
+const Tries kTries[kKinds] = {{kPlayTries, 1}, {kPauseTries, 2}, {kNextTries, 4}, {kPrevTries, 4}};
 
 Command make(const Candidate& c) {
   Command out;
@@ -37,7 +47,7 @@ Command make(const Candidate& c) {
   out.fkt = c.fkt;
   out.op = c.op;
   out.len = c.len;
-  out.data[0] = c.byte;
+  memcpy(out.data, c.data, sizeof(c.data));
   return out;
 }
 
@@ -48,6 +58,15 @@ bool same(const Command& a, const Command& b) {
 /* An operation that asks something of the player (Set, SetGet, Increment,
  * Decrement; a method's Start, StartResult, StartResultAck, StartAck). */
 bool is_command(uint8_t op) { return op == 0 || op == 2 || op == 3 || op == 4 || op == 6 || op == 8; }
+
+/* What can be learned as a press: a property set, stepped up or down. Not a
+ * method's call (its first two bytes a handle that counts: iDrive's list
+ * reads, CA3, CA4, C76 to C79, seen on a car around every change of song),
+ * nor CCF, iDrive's request for CarPlay's own screen ("nowplaying:"). */
+bool learnable(const Command& c) {
+  if (c.op != 0 && c.op != 2 && c.op != 3 && c.op != 4) return false;
+  return c.fkt != 0xCCF && !(c.fkt >= 0xCA0 && c.fkt <= 0xCAF) && !(c.fkt >= 0xC76 && c.fkt <= 0xC79);
+}
 
 }  // namespace
 
@@ -226,7 +245,7 @@ void Controller::event(int what, uint64_t now_ms) {
   /* Someone else's command just before: learned. */
   for (size_t i = 0; i < kSeen; ++i) {
     Seen& s = seen_[(seen_next_ + kSeen - 1 - i) % kSeen];
-    if (s.used || !s.at || now_ms - s.at > kLearnMs) continue;
+    if (s.used || !s.at || now_ms - s.at > kLearnMs || !learnable(s.command)) continue;
     Kind kind;
     if (what == 0)
       kind = kPause;
@@ -344,8 +363,14 @@ void Controller::load(const char* text) {
       if (space) {
         *space = 0;
         if (kind_from_name(line, &kind) && command_parse(space + 1, &c)) {
-          commands_[kind] = c;
-          learned_[kind] = true;
+          if (learnable(c)) {
+            commands_[kind] = c;
+            learned_[kind] = true;
+          } else {
+            /* Learned by 0.3.1 or 0.3.2 from iDrive's list reads: wrong. */
+            note("control %s: %s forgotten (not a press)", kind_name(kind), space + 1);
+            changed_ = true;
+          }
         }
       }
     }

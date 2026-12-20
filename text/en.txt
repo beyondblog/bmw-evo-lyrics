@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MPL-2.0
+# The screen's texts in NBT Manager's seven languages: one `key = text` per
+# line, the same keys in every file. `make text` turns them into src/text.hpp
+# and src/text.cpp (the SDK's tools/ui_text.py) and their Chinese characters
+# into src/fonts (tools/make_ui_fonts.py); `make test` fails while either is
+# stale. French, German, Italian, Spanish and Japanese are English for now.
+#@ max 100
+title = Lyrics
+role_service = service
+role_screen = this screen
+tab_now = Now
+tab_sources = Sources
+tab_log = Log
+starting = Starting
+no_report = No report from the service for 12 s
+cluster = Cluster: {1}
+cluster_at = Cluster: {1} ({2})
+showing = On the cluster: {1}
+showing_none = On the cluster: nothing
+source_auto = Source (automatic): {1}
+source_chosen = Source (chosen): {1}
+source_none = Source: none found yet. Play music with the phone's car lyrics on.
+watching = MOST messages {1}, PPS objects {2}
+car_data = Car data: {1}
+yields = Gave way to the navigation {1} times
+calls = Calls sent/answered {1}, refused/unanswered {2}
+automatic = Automatic (best source)
+chosen_toast = The cluster now shows this source
+auto_toast = The source is chosen automatically again
+no_candidates = Nothing found yet
+log_empty = No events yet
+changes = {1} changes
+on = on
+off = off
+st_off = off in the settings
+st_no_channel = no MOST channel
+st_no_link = no MOST link
+st_no_terminal = no drawing terminal
+st_measuring = measuring
+st_no_layout = layout unknown
+st_yielding = the navigation draws, waiting
+st_silent = not answering, waiting
+st_idle = nothing to show
+st_showing = showing

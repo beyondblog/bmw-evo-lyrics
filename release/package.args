@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MPL-2.0
+# The package description for tools/package.py (NBTFoundry/manager): one argument
+# per line. `make package` adds the version, sequence, key, output and
+# executable. A native program (the NBT toolchain's QNX target), started by NBT
+# Manager itself: it reads the MOST bridge's socket, which a module cannot.
+# Capabilities and limits: NBTFoundry/manager, docs/app-bridge.md.
+--app
+lyrics
+--compat
+nbt_6.5_armv7
+--bridge
+1.10
+--bridge-uses
+show,controller
+# service: the text stays on the cluster while iDrive shows something else,
+# and starts with the car. most: the cluster's drawing terminal and the probe
+# of the bus for the song's title. car-data: iDrive's entertainment texts.
+--bridge-optional
+status,live-settings,gamepad,touch,service,most,car-data
+# rx *.*.*: every message, for the texts in them (the song's title arrives
+# somewhere; the log says where). tx 82/00: the drawing calls. tx 24, 31, 32:
+# Get of the media FBlocks' track information (answers come as Status). sub:
+# AuxiliaryInput's track information, on the instances seen on NBT Evo.
+--bridge-most
+rx:*.*.*,tx:82.00.*,tx:24.*.*,tx:31.*.*,tx:32.*.*,sub:24.01.434,sub:24.01.CE4,sub:24.02.434,sub:24.02.CE4,sub:24.03.434,sub:24.03.CE4,sub:24.53.434,sub:24.53.CE4
+# The car data the application reads (src/sources.cpp, CdsWatcher::kNames).
+--bridge-cds
+entertainment.md.statusMetaInfo,entertainment.rhmi.statusMetaInfo,entertainment.drive.statusMetaInfo,entertainment.descriptionCurrentSource,entertainment.multimedia,entertainment.md.statusCurrentSource
+# Settings: key|Label|default|choices, at most 12.
+--setting
+cluster|Lyrics in the cluster|on|on,off
+--setting
+source|Automatic source|auto|auto,most,pps,cds
+--setting
+field|Cluster text field|top|top,middle,small
+--setting
+max_chars|Characters at a time|24|24,20,16,12
+--setting
+page_secs|Seconds per part|3|3,2,4,5
+--setting
+empty|When there is no title|blank|blank,keep
+--setting
+most_query|Ask the media FBlocks|on|on,off
+--setting
+pps|Read PPS objects|on|on,off
+--setting
+layout|Cluster layout|auto|auto,classic,plane
+--setting
+demo|Demo lyrics|off|off,on
+--setting
+scan|Scan handles at start|off|off,on
+--setting
+debug_log|Debug log|off|off,on
+--icon
+release/icon.png
+--name
+Lyrics
+# What the phone app shows before an install.
+--property
+Licence|MPL-2.0; fonts OFL-1.1
+--text
+The song's title as iDrive gets it, on the instrument cluster.
+--text
+With a phone app's car lyrics on, it is the current line of the lyrics.
+--text=
+--text
+Draws on the cluster's navigation panel over MOST; gives way to the navigation.
+--text
+Watches MOST, PPS and car data for the title and logs what it finds.

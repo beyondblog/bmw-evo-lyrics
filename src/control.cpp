@@ -14,6 +14,9 @@ const uint8_t kStatus = 0xC;
 const uint16_t kTrackTime = 0xC8E, kPlayerStatus = 0xC8F, kAudioFileInfo = 0xC9D;
 const uint16_t kDeckStatus = 0x200, kNextTrack = 0xC90, kPreviousTrack = 0xC91;
 const uint64_t kVerifyMs = 3000, kLearnMs = 2500, kGapMs = 300;
+/* Asked again while a next or previous waits: the player's TrackPosition. */
+const uint64_t kAskMs = 500;
+const uint8_t kGet = 0x1;
 
 /* The candidates, in the order they are tried. */
 struct Candidate {
@@ -24,6 +27,9 @@ struct Candidate {
  * position, 24.70 434 op 3 with 00 00 00 01, from the HMI to CarPlay's
  * player; previous, by the same, a Decrement. */
 const uint16_t kTrackPosition = 0x434;
+/* A pause shows when the track time has stopped for kTickMs: its effect
+ * comes that much later than a play's or a song's. */
+uint64_t lag(bool pause) { return pause ? kTickMs : 0; }
 /* Play and pause: CCF "hu:play" (a string, its first byte 01), which iDrive
  * was seen sending when it went back to CarPlay, toggles on a car: each one
  * sent paused or played, whichever the phone was not; "hu:pause" did
@@ -73,6 +79,19 @@ bool is_command(uint8_t op) { return op == 0 || op == 2 || op == 3 || op == 4 ||
  * controller (CD3, CD4, CD5, CD7 seen on a car around changes of song). */
 bool carplay_input(uint16_t fkt) { return fkt >= 0xCD0 && fkt <= 0xCDF; }
 
+/* The functions the package may send to FBlock 24 (release/package.args,
+ * --bridge-most: its tx rules): a command to any other is refused. */
+bool sendable(uint16_t fkt) {
+  return fkt == kDeckStatus || fkt == kTrackPosition || fkt == kNextTrack || fkt == kPreviousTrack || fkt == 0xCCF;
+}
+
+/* FNV-1a of a payload, never 0 (0: unknown). */
+uint32_t payload_hash(const uint8_t* data, size_t len) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < len; ++i) h = (h ^ data[i]) * 16777619u;
+  return h ? h : 1;
+}
+
 /* "hu:pause": sent by 0.3.4, it did nothing on a car. */
 bool dud(const Command& c) {
   static const uint8_t kPause[] = {0x01, 'h', 'u', ':', 'p', 'a', 'u', 's', 'e', 0};
@@ -85,6 +104,7 @@ bool dud(const Command& c) {
  * nor CCF, iDrive's request for CarPlay's own screen ("nowplaying:"). */
 bool learnable(const Command& c) {
   if (c.op != 0 && c.op != 2 && c.op != 3 && c.op != 4) return false;
+  if (!sendable(c.fkt)) return false;
   return c.fkt != 0xCCF && !(c.fkt >= 0xCA0 && c.fkt <= 0xCAF) && !(c.fkt >= 0xC76 && c.fkt <= 0xC79) && !carplay_input(c.fkt);
 }
 
@@ -160,7 +180,9 @@ bool command_parse(const char* text, Command* out) {
 Controller::Controller()
     : send_(NULL), note_(NULL), context_(NULL), player_inst_(-1), player_addr_(0), seen_next_(0), heard_next_(0), changed_(false), expect_(-1), expect_at_(0),
       pending_(false), pending_kind_(kPlay), pending_guess_(false), pending_at_(0), pressed_at_(0), presses_(0),
-      last_kind_(kPlay), last_result_(kIdle), have_last_(false) {
+      last_kind_(kPlay), last_result_(kIdle), have_last_(false), track_count_(0), track_next_(0), tick_hash_(0),
+      ticked_at_(0), tick_seen_(false), asked_new_(false), asked_at_(0) {
+  memset(tracks_, 0, sizeof(tracks_));
   memset(seen_, 0, sizeof(seen_));
   memset(heard_, 0, sizeof(heard_));
   memset(&pending_command_, 0, sizeof(pending_command_));
@@ -179,14 +201,25 @@ void Controller::init(SendFn send, NoteFn note, void* context) {
   context_ = context;
 }
 
-void Controller::note(const char* format, ...) {
+void Controller::say(bool debug, const char* format, va_list args) {
   if (!note_) return;
   char line[256];
+  vsnprintf(line, sizeof(line), format, args);
+  note_(context_, debug, line);
+}
+
+void Controller::note(const char* format, ...) {
   va_list args;
   va_start(args, format);
-  vsnprintf(line, sizeof(line), format, args);
+  say(false, format, args);
   va_end(args);
-  note_(context_, line);
+}
+
+void Controller::debug(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  say(true, format, args);
+  va_end(args);
 }
 
 void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t inst, uint16_t fkt, uint8_t op,
@@ -211,9 +244,39 @@ void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t ins
     const bool ticks = fkt == kTrackTime;
     if ((ticks || (player_inst_ < 0 && (fkt == kPlayerStatus || fkt == kAudioFileInfo))) &&
         (player_inst_ != inst || player_addr_ != src)) {
-      if (player_inst_ != inst) note("media player: 24.%02X at %04x (%s)", inst, src, ticks ? "its track time" : "its song");
+      if (player_inst_ != inst) {
+        note("media player: 24.%02X at %04x (%s)", inst, src, ticks ? "its track time" : "its song");
+        tick_seen_ = false;
+        asked_new_ = false; /* its song asked for */
+      }
       player_inst_ = inst;
       player_addr_ = src;
+    }
+    /* Playing: the player's track time changes (a copy of the same Status,
+     * or one repeated while paused, is no tick). */
+    if (ticks && inst == player_inst_) {
+      const uint32_t h = payload_hash(data, len);
+      if (!tick_seen_ || h != tick_hash_) {
+        tick_seen_ = true;
+        tick_hash_ = h;
+        ticked_at_ = now_ms ? now_ms : 1;
+      }
+    }
+    /* The song: each instance's latest TrackPosition. */
+    if (fkt == kTrackPosition) {
+      size_t i = 0;
+      while (i < track_count_ && tracks_[i].inst != inst) ++i;
+      if (i == track_count_) {
+        if (track_count_ < kTracks) {
+          ++track_count_;
+        } else {
+          i = track_next_;
+          track_next_ = (track_next_ + 1) % kTracks;
+        }
+        tracks_[i].inst = inst;
+      }
+      tracks_[i].hash = payload_hash(data, len);
+      debug("track position 24.%02X: %u bytes, song %08x", inst, static_cast<unsigned>(len), tracks_[i].hash);
     }
     return;
   }
@@ -230,8 +293,32 @@ void Controller::on_most(uint16_t src, uint16_t dst, uint8_t fblock, uint8_t ins
   s.at = now_ms;
   char text[48];
   command_text(s.command, text, sizeof(text));
-  note("media command seen: 24.%02X %s from %04x%s", inst, text, src,
-       len > sizeof(s.command.data) ? " (cut)" : "");
+  note("media command seen: 24.%02X.%03X op %X, %u bytes, from %04x", inst, fkt, op, static_cast<unsigned>(len), src);
+  debug("media command seen: 24.%02X %s from %04x%s", inst, text, src, len > sizeof(s.command.data) ? " (cut)" : "");
+}
+
+State Controller::observed(uint64_t now_ms) const {
+  State st;
+  memset(&st, 0, sizeof(st));
+  st.present = player_inst_ >= 0;
+  st.playing = st.present && tick_seen_ && now_ms - ticked_at_ < kTickMs;
+  st.paused = st.present && !st.playing;
+  for (size_t i = 0; i < track_count_; ++i)
+    if (static_cast<int>(tracks_[i].inst) == player_inst_) st.song = tracks_[i].hash;
+  return st;
+}
+
+void Controller::ask(uint64_t now_ms) {
+  if (player_inst_ < 0 || !send_) return;
+  const bool waiting = pending_ && (pending_kind_ == kNext || pending_kind_ == kPrev);
+  if (asked_new_ && !(waiting && now_ms - asked_at_ >= kAskMs)) return;
+  asked_new_ = true;
+  asked_at_ = now_ms;
+  Command get;
+  memset(&get, 0, sizeof(get));
+  get.fkt = kTrackPosition;
+  get.op = kGet;
+  (void)send_(context_, kFBlock, static_cast<uint8_t>(player_inst_), get);
 }
 
 void Controller::learn(Kind kind, const Command& command, const char* how, bool verified) {
@@ -271,15 +358,16 @@ void Controller::event(int what, uint64_t now_ms) {
       return;
     }
   }
-  tell_heard(kWhat[what], now_ms);
+  tell_heard(kWhat[what], kLearnMs + lag(what == 0), now_ms);
   /* Someone else's command just before: learned. */
   for (size_t i = 0; i < kSeen; ++i) {
     Seen& s = seen_[(seen_next_ + kSeen - 1 - i) % kSeen];
-    if (s.used || !s.at || now_ms - s.at > kLearnMs || !learnable(s.command)) continue;
+    if (s.used || !s.at || now_ms - s.at > kLearnMs + lag(what == 0) || !learnable(s.command)) continue;
     /* Sent again and again: a stream, not a press. */
     unsigned repeats = 0;
     for (size_t j = 0; j < kSeen; ++j)
-      if (seen_[j].at && now_ms - seen_[j].at <= kLearnMs && seen_[j].command.fkt == s.command.fkt) ++repeats;
+      if (seen_[j].at && now_ms - seen_[j].at <= kLearnMs + lag(what == 0) && seen_[j].command.fkt == s.command.fkt)
+        ++repeats;
     if (repeats >= 3) continue;
     Kind kind;
     if (what == 0)
@@ -299,23 +387,27 @@ void Controller::event(int what, uint64_t now_ms) {
   }
 }
 
-void Controller::tell_heard(const char* what, uint64_t now_ms) {
+void Controller::tell_heard(const char* what, uint64_t window_ms, uint64_t now_ms) {
   int told = 0;
   for (size_t i = 0; i < kHeard; ++i) {
     const Heard& h = heard_[(heard_next_ + i) % kHeard];
-    if (!h.at || now_ms < h.at || now_ms - h.at > kLearnMs) continue;
+    if (!h.at || now_ms < h.at || now_ms - h.at > window_ms) continue;
     char text[48];
     command_text(h.command, text, sizeof(text));
-    note("before %s (%u ms): %04x>%04x %02X.%02X %s", what, static_cast<unsigned>(now_ms - h.at), h.src, h.dst,
-         h.fblock, h.inst, text);
+    /* Where it went in the log; its bytes in the debug log. */
+    note("before %s (%u ms): %04x>%04x %02X.%02X.%03X op %X, %u bytes", what, static_cast<unsigned>(now_ms - h.at), h.src,
+         h.dst, h.fblock, h.inst, h.command.fkt, h.command.op, static_cast<unsigned>(h.command.len));
+    debug("before %s (%u ms): %04x>%04x %02X.%02X %s", what, static_cast<unsigned>(now_ms - h.at), h.src, h.dst, h.fblock,
+          h.inst, text);
     ++told;
   }
-  if (!told) note("%s, with no command seen on MOST in the %u ms before", what, static_cast<unsigned>(kLearnMs));
+  if (!told) note("%s, with no command seen on MOST in the %u ms before", what, static_cast<unsigned>(window_ms));
 }
 
 void Controller::song(const State& now, uint64_t now_ms) {
   if (have_last_ && now.present && last_.present) {
-    if (now.song != last_.song)
+    /* A song known before and after (0: not told yet). */
+    if (now.song && last_.song && now.song != last_.song)
       event(2, now_ms);
     else if (last_.playing && now.paused) {
       event(0, now_ms);
@@ -329,7 +421,7 @@ void Controller::song(const State& now, uint64_t now_ms) {
   }
   last_ = now;
   have_last_ = true;
-  if (pending_ && now_ms - pending_at_ > kVerifyMs) {
+  if (pending_ && now_ms - pending_at_ > kVerifyMs + lag(pending_kind_ == kPause)) {
     pending_ = false;
     last_result_ = kNoEffect;
     char text[48];
@@ -343,7 +435,8 @@ void Controller::song(const State& now, uint64_t now_ms) {
     }
     const Tries& t = kTries[pending_kind_];
     if (!learned_[pending_kind_]) commands_[pending_kind_] = make(t.list[tried_[pending_kind_] % t.count]);
-    note("control %s: no effect in 3 s (%s); next time %s", kind_name(pending_kind_), text,
+    note("control %s: no effect in %u s (%s); next time %s", kind_name(pending_kind_),
+         static_cast<unsigned>((kVerifyMs + lag(pending_kind_ == kPause)) / 1000), text,
          learned_[pending_kind_] ? "the same" : "another command");
   }
 }
@@ -361,11 +454,11 @@ void Controller::press(Kind kind, uint64_t now_ms) {
     return;
   }
   /* Play and pause toggle on a car: sent only when the song is not as
-   * asked, by what was asked last (for 3 s, the phone takes a second to
-   * tell) or else by what the phone says. */
+   * asked, by what was asked last (until the player shows it, at most 3 s
+   * and the time a pause takes to show) or else by what the player says. */
   if (kind == kPlay || kind == kPause) {
     int playing = -1;
-    if (expect_ >= 0 && now_ms - expect_at_ < kVerifyMs)
+    if (expect_ >= 0 && now_ms - expect_at_ < kVerifyMs + kTickMs)
       playing = expect_;
     else if (have_last_ && last_.present && (last_.playing || last_.paused))
       playing = last_.playing ? 1 : 0;
@@ -436,6 +529,10 @@ void Controller::load(const char* text) {
         if (kind_from_name(line, &kind) && command_parse(space + 1, &c)) {
           if (dud(c)) {
             note("control %s: %s forgotten (did nothing on a car; \"hu:play\" toggles)", kind_name(kind), space + 1);
+            changed_ = true;
+          } else if (!sendable(c.fkt)) {
+            /* 0.3.6 sends to the functions its MOST rules name, no other. */
+            note("control %s: %s forgotten (not a function the package may send to)", kind_name(kind), space + 1);
             changed_ = true;
           } else if (ok || learnable(c)) {
             commands_[kind] = c;

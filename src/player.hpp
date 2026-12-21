@@ -2,18 +2,23 @@
 /* The application's screen: a music page of its own LVGL objects on a
  * nbt::ui::Surface (docs/ui.md, "Drawing"), filled from the service's report.
  *
- *   +-----------+  波点音乐 · 正在播放                  (|<)  (>||)  (>|)
- *   |           |  我想，我想                         (the song's name)
- *   |  artwork  |  洪启 · 专辑                        (artist · album)
- *   |   or ♪    |  the line before                  (dim)
+ *   +-----------+  正在播放                           (|<)  (>||)  (>|)
+ *   |           |
+ *   |     ♪     |
+ *   |           |  the line before                  (dim)
  *   |           |  THE LINE NOW, LARGE, ON TWO LINES  (slides in)
  *   +-----------+
  *   ||||||||||||||||||||||||||||||||||||||||||||||||||  (made-up waveform)
- *   1:02 ============o-------------------------------- 3:45
+ *
+ * Whether it plays comes from MOST (the player's track time); the song's
+ * name, artist, album, position and artwork are not known (0.3.5 and before
+ * read them from PPS), so the page shows a note in place of the artwork and
+ * no progress.
  *
  * The lyrics draw with Noto Sans SC from the package's assets (Tiny TTF:
- * any character), else with the bitmap fonts built in. The waveform is made
- * up (music::wave): no sound reaches an application. */
+ * any character), else with the bitmap fonts built in: the screen's alone;
+ * the cluster draws with its own characters. The waveform is made up
+ * (music::wave): no sound reaches an application. */
 #ifndef LYRICS_PLAYER_HPP
 #define LYRICS_PLAYER_HPP
 
@@ -50,7 +55,6 @@ class Player {
   enum { kBars = 72, kArtSide = 288 };
   int S(int v) const { return v * width_ / 1280; }
   void set_text(lv_obj_t* label, char* shown, size_t size, const char* text);
-  void set_art(const report::Report* r);
   void set_line(const char* line, const char* previous, bool hint, uint64_t now_ms);
   void show_focus();
   bool playing_shown(const report::Report* r, uint64_t now_ms) const;
@@ -63,7 +67,7 @@ class Player {
   size_t regular_size_, bold_size_;
   const lv_font_t *f_line_, *f_prev_, *f_name_, *f_meta_, *f_small_, *f_note_;
   /* Objects. */
-  lv_obj_t *art_box_, *art_image_, *art_note_;
+  lv_obj_t *art_box_, *art_note_;
   enum { kButtons = 3 };
   lv_obj_t* buttons_[kButtons];
   lv_obj_t* icons_[kButtons];
@@ -84,16 +88,10 @@ class Player {
   lv_obj_t *app_, *name_, *meta_, *prev_, *line_;
   lv_obj_t* bars_[kBars];
   int bar_h_[kBars];
-  lv_obj_t *track_, *fill_, *knob_, *elapsed_, *total_;
-  int line_y_, prev_y_, wave_y_, wave_max_, track_x_, track_w_, fill_w_;
+  int line_y_, prev_y_, wave_y_, wave_max_;
   /* What is shown. */
   char s_app_[160], s_name_[report::kText], s_meta_[2 * report::kText + 8];
-  char s_prev_[report::kText], s_line_[report::kText], s_elapsed_[16], s_total_[16];
-  char art_path_[report::kPath];
-  uint32_t art_id_;
-  unsigned char* art_pixels_;
-  lv_image_dsc_t art_dsc_;
-  bool art_shown_;
+  char s_prev_[report::kText], s_line_[report::kText];
   uint64_t line_at_;
   bool animating_;
   uint32_t seed_;

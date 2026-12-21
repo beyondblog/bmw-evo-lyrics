@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 /* Every text the application finds that could be the song's title (and so,
  * with a phone app's "car lyrics" on, the current line of the lyrics): from
- * MOST messages, PPS objects or iDrive's car data. Each has a key ("most
- * 24.53.CE4 #1", "pps /pps/iap2/nowplaying#title", "cds
- * entertainment.md.statusMetaInfo.title"), its latest value and how often
- * it changed. The one shown on the cluster is the driver's choice, else the
- * best by a score (title-like names, the iAP2 and track functions) among
- * those that changed lately. Pure: host-tested. */
+ * MOST messages or iDrive's car data. Each has a key ("most 24.53.CE4 #1",
+ * "cds entertainment.md.statusMetaInfo.title"), its latest value and how
+ * often it changed. The one shown on the cluster is the best by a score
+ * (title-like names, the media FBlocks' track functions) among those that
+ * changed lately. Pure: host-tested. */
 #ifndef LYRICS_CANDIDATES_HPP
 #define LYRICS_CANDIDATES_HPP
 
@@ -15,7 +14,8 @@
 
 namespace cand {
 
-enum Source { kMost = 0, kPps = 1, kCds = 2, kDemo = 3 };
+/* Not kept anywhere: the values may change. */
+enum Source { kMost = 0, kCds = 1, kDemo = 2 };
 
 const size_t kMax = 96;
 const size_t kKey = 96;
@@ -36,7 +36,7 @@ struct Candidate {
 int score_of(uint8_t source, const char* key);
 
 /* Which sources the automatic choice takes. */
-enum Filter { kAll = 0, kOnlyMost, kOnlyPps, kOnlyCds };
+enum Filter { kAll = 0, kOnlyMost, kOnlyCds };
 
 class Table {
  public:

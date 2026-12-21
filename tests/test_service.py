@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: MPL-2.0
 """The background service against a stand-in for NBT Manager's MOST bridge
-(with the instrument cluster's terminal and a media FBlock that answers its
-questions), a PPS tree in a folder and car-data files: it finds the song's
-title wherever it arrives, shows it on the cluster, follows it line by line,
-scrolls a long line to the left once (or shows it in pages), gives way to the
-navigation and takes the panel off when it ends."""
+(with the instrument cluster's terminal, an AuxiliaryInput that answers its
+questions and a CarPlay player whose track time ticks) and car-data files: it
+finds the song's title in the media FBlocks' messages, shows it on the
+cluster, follows it line by line, scrolls a long line to the left once (or
+shows it in pages), gives way to the navigation and takes the panel off when
+it ends; it tells playing from paused by the player's track time and a song
+from another by its TrackPosition, and its log says where texts arrive, not
+what they say or a message's bytes."""
 
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import socket
@@ -24,6 +28,8 @@ APP = Path(os.environ.get("NBT_LYRICS_APP", ROOT / "build/nbt-lyrics-host"))
 SELF, CLUSTER, NAVIGATION, AUX = 0x2101, 0x0101, 0x2033, 0x0180
 STATE, REGISTRY, MESSAGE, RESULT, SEND = 0x01, 0x02, 0x03, 0x04, 0x81
 HEADER = struct.Struct("<BBBBHHBBHIIHH")
+# A message's bytes in a log line: the hex dump 0.3.5 wrote ("01 00 4f 60 ...").
+HEX_DUMP = re.compile(r"\b(?:[0-9a-f]{2} ){5,}")
 
 
 def message(src, dst, fblock, inst, fkt, op, data=b""):
@@ -42,22 +48,32 @@ def latin(handle, text):
     return struct.pack(">H", handle) + b"\x01" + text.encode() + b"\x00"
 
 
+def track(title, artist="歌手"):
+    """AuxiliaryInput's track information (CE4) as the fake bus has it."""
+    return b"\x01" + utf16(title) + utf16(artist)
+
+
 class Bridge:
-    """NBT Manager's end of NBT_MOST_FD: a cluster that answers, and an
-    AuxiliaryInput 24.53 whose track information (CE4) is `self.track`."""
+    """NBT Manager's end of NBT_MOST_FD: a cluster that answers, an
+    AuxiliaryInput 24.53 whose track information (CE4) is `self.track`, and
+    CarPlay's player 24.70, whose track time (C8E) ticks twice a second while
+    `self.ticking` and whose TrackPosition (434) is `self.position`, sent when
+    asked (Get) or when `self.position` is set with `move()`."""
 
     def __init__(self, sizes, answer=True):
         self.app_end, self.end = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.sizes, self.answer = sizes, answer
         self.calls, self.questions, self.sends, self.lock = [], [], [], threading.Lock()
         self.track = None  # (title, artist) the media FBlock answers with
+        self.ticking, self.ticks, self.ticked_at = False, 0, 0.0
+        self.position = None  # 24.70's TrackPosition payload
         self.running = True
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
         self.end.send(struct.pack("<BBBBBBHI", 1, STATE, 0, 0, 0, 0, 0, 0))  # detached first
         self.end.send(struct.pack("<BBBBBBHI", 1, STATE, 0, 0, 4, 0, SELF, 0))
-        entries = [(0x5000, 0x0100), (CLUSTER, 0x8200), (AUX, 0x2453), (0x0100, 0x0301)]
+        entries = [(0x5000, 0x0100), (CLUSTER, 0x8200), (AUX, 0x2453), (AUX, 0x2470), (0x0100, 0x0301)]
         self.end.send(struct.pack("<BBBBI", 1, REGISTRY, 0, 0, len(entries))
                       + b"".join(struct.pack("<HH", a, k) for a, k in entries))
         self.thread.start()
@@ -66,8 +82,20 @@ class Bridge:
         """A Status of the media FBlock, as the bus would bring it."""
         self.end.send(message(AUX, 0xFFFF, 0x24, inst, fkt, 0xC, payload))
 
+    def move(self, position):
+        """The player's TrackPosition changes (another song), and says so."""
+        self.position = position
+        self.status(0x434, position, inst=0x70)
+
+    def tick(self):
+        if self.ticking and time.monotonic() - self.ticked_at >= 0.5:
+            self.ticked_at = time.monotonic()
+            self.ticks += 1
+            self.status(0xC8E, struct.pack(">IHI", 0, self.ticks, 225), inst=0x70)
+
     def run(self):
         while self.running:
+            self.tick()
             ready, _, _ = select.select([self.end], [], [], 0.05)
             if not ready:
                 continue
@@ -85,7 +113,9 @@ class Bridge:
                     self.questions.append((fblock, inst, fkt, op))
                     self.sends.append((fblock, inst, fkt, op, bytes(data)))
                 if fblock == 0x24 and inst == 0x53 and fkt == 0xCE4 and op == 1 and self.track:
-                    self.status(0xCE4, b"\x01" + utf16(self.track[0]) + utf16(self.track[1]))
+                    self.status(0xCE4, track(*self.track))
+                if fblock == 0x24 and inst == 0x70 and fkt == 0x434 and op == 1 and self.position is not None:
+                    self.status(0x434, self.position, inst=0x70)
                 continue
             assert (fblock, inst, op) == (0x82, 0, 6), record.hex()
             with self.lock:
@@ -125,10 +155,6 @@ class Bridge:
         self.app_end.close()
 
 
-def pps_object(name, **attrs):
-    return f"@{name}\n" + "".join(f"{k}:{enc}:{v}\n" for k, (enc, v) in attrs.items())
-
-
 @unittest.skipUnless(os.access(APP, os.X_OK), f"{APP} not built")
 class ServiceTest(unittest.TestCase):
     CLASSIC = {5: (176, 126), 6: (176, 126)}
@@ -138,21 +164,15 @@ class ServiceTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
-        self.pps = self.dir / "pps"
-        (self.pps / "services/iap2").mkdir(parents=True)
-        (self.pps / "system").mkdir(parents=True)
-        (self.pps / "system/clock").write_text(pps_object("clock", time=("n", "1")))
         self.cds = self.dir / "cds"
         self.cds.mkdir()
 
     def launch(self, bridge, caps="service,most,live-settings", **settings):
         data = self.dir / "data"
         data.mkdir(exist_ok=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("NBT_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NBT_") and not k.startswith("LYRICS_")}
         env.update({"NBT_LAUNCH": "user", "NBT_ROLE": "service", "NBT_DATA_DIR": str(data),
-                    "NBT_BRIDGE_CAPS": caps, "NBT_MOST_FD": str(bridge.app_end.fileno()),
-                    "LYRICS_PPS_ROOTS": getattr(self, "pps_roots", str(self.pps)),
-                    "LYRICS_ART_ROOTS": getattr(self, "art_roots", str(self.dir / "no-artwork"))})
+                    "NBT_BRIDGE_CAPS": caps, "NBT_MOST_FD": str(bridge.app_end.fileno())})
         if "car-data" in caps:
             env["NBT_CDS_DIR"] = str(self.cds)
         env.update({"NBT_SETTING_" + k.upper(): v for k, v in settings.items()})
@@ -180,6 +200,17 @@ class ServiceTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"{text!r} not logged:\n" + self.logged()[-3000:])
 
+    def wait_report(self, text, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if text in self.report():
+                    return self.report()
+            except FileNotFoundError:
+                pass
+            time.sleep(0.05)
+        self.fail(f"{text!r} not reported:\n" + self.logged()[-3000:])
+
     def test_a_title_from_the_media_fblock_follows_line_by_line(self):
         bridge = Bridge(self.CLASSIC)
         bridge.track = ("第一句歌词", "歌手")
@@ -193,28 +224,26 @@ class ServiceTest(unittest.TestCase):
         self.assertIn((0x24, 0x53, 0xCE4, 1), bridge.questions)
         self.assertIn((0x24, 0x53, 0x434, 1), bridge.questions)
         log = self.logged()
-        self.assertIn("registry: 01.00@5000 82.00@0101 24.53@0180 03.01@0100", log)
+        self.assertIn("MOST registry: 5 FBlocks", log)
         self.assertIn("media FBlock in the registry: 24.53", log)
-        self.assertIn("new MOST text 24.53.CE4 #1 (op c, from 0180, encoding 00): '第一句歌词'", log)
+        self.assertIn("new MOST text 24.53.CE4 #1 (op c, from 0180, 21 bytes, encoding 00)", log)
         self.assertIn("showing source most 24.53.CE4 #1 (automatic)", log)
-        self.assertIn("cluster text: '第一句歌词'", log)
+        self.assertIn("cluster text: 10 cells, fits:", log)
 
         # The next line, as the phone sends it.
-        bridge.status(0xCE4, b"\x01" + utf16("第二句歌词") + utf16("歌手"))
+        bridge.status(0xCE4, track("第二句歌词"))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "第二句歌词")))
-        self.assertIn("MOST 24.53.CE4 #1: '第二句歌词'", self.logged())
-        time.sleep(1.2)
-        report = self.report()
+        report = self.wait_report("\t第二句歌词\t第一句歌词\n")
         # The line shown, and the one before it for the screen.
         self.assertIn("S\tmost 24.53.CE4 #1\tauto\t第二句歌词\t第二句歌词\t第一句歌词\n", report)
-        self.assertIn("\nM\t0\t-\t0\t", report)  # no song from PPS
+        self.assertIn("\nM\t0\t-\t00000000\n", report)  # no player ticks
         self.assertTrue(report.startswith("R\t") and report.endswith("E\n"))
 
         # The navigation draws: silence, and the line waits.
         bridge.taken()
         bridge.end.send(message(NAVIGATION, CLUSTER, 0x82, 0, 0x21D, 6, bytes([0, 5, 0, 0, 3, 1, 0, 1, 0, 1])))
         time.sleep(0.2)
-        bridge.status(0xCE4, b"\x01" + utf16("第三句") + utf16("歌手"))
+        bridge.status(0xCE4, track("第三句"))
         time.sleep(1.0)
         self.assertEqual(bridge.taken(), [])
         self.assertIn("another client draws on the cluster", self.logged())
@@ -223,35 +252,65 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=10), 0, self.logged())
         self.assertFalse((self.dir / "data" / "report").exists())
 
-    def test_a_pps_title_on_the_plane_and_the_end_takes_it_off(self):
-        (self.pps / "services/iap2/nowplaying").write_text(
-            pps_object("nowplaying", title=("", "Hello from a phone"), artist=("", "Someone"), duration=("n", "2000")))
+    def test_the_log_says_where_texts_arrive_not_what_they_say(self):
+        """Seen by the app store's review: 0.3.5 logged messages' bytes and
+        whole PPS objects. The log names a text's place and length; the texts,
+        the car data's values and the registry's list only in the debug log,
+        and a message's bytes nowhere."""
+        (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text(
+            '1 {"title":"Secret car data","artist":"X"}\n')
+        bridge = Bridge(self.CLASSIC)
+        bridge.track = ("一句秘密的歌词", "歌手")
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="on")
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "一句秘密的歌词")))
+        bridge.ticking = True
+        self.wait_logged(f"media player: 24.70 at {AUX:04x} (its track time)")
+        bridge.move(b"\x00\x01\x02\x03\x04\x05\x06\x07")
+        bridge.end.send(message(0x2024, AUX, 0x24, 0x70, 0x200, 0, b"\x02\x03\x04\x05\x06\x07"))
+        self.wait_logged("media command seen: 24.70.200 op 0, 6 bytes, from 2024")
+        self.wait_logged("car data entertainment.md.statusMetaInfo: read, ")
+        self.wait_logged("cluster text: 14 cells, fits:")
+        time.sleep(1)
+        log = self.logged()
+        for secret in ("一句秘密的歌词", "歌手", "Secret car data", "registry: 01.00"):
+            self.assertNotIn(secret, log)
+        self.assertIsNone(HEX_DUMP.search(log), log)
+        self.assertNotIn("02030405", log)
+
+    def test_the_debug_log_has_the_texts_but_no_bytes(self):
+        (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text('1 {"title":"Car data"}\n')
+        bridge = Bridge(self.CLASSIC)
+        bridge.track = ("第一句歌词", "歌手")
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="on", debug_log="on")
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "第一句歌词")))
+        self.wait_logged("new MOST text 24.53.CE4 #1: '第一句歌词'")
+        self.wait_logged("cluster text: '第一句歌词' (10 cells, fits:")
+        self.wait_logged('car data entertainment.md.statusMetaInfo: {"title":"Car data"}')
+        self.wait_logged("registry: 01.00@5000 82.00@0101 24.53@0180 24.70@0180 03.01@0100")
+        self.wait_logged("MOST 24.53.CE4 op c 0180>ffff 21 bytes")
+        self.assertIsNone(HEX_DUMP.search(self.logged()), self.logged())
+
+    def test_a_most_title_on_the_plane_and_the_end_takes_it_off(self):
         bridge = Bridge(self.PLANE)
         proc = self.launch(bridge, most_query="off")
+        bridge.status(0xCE4, track("Hello from a phone", "Someone"))
         seen = bridge.wait_for(lambda f, d: (f, d) == (0x210, latin(0x1A, "Hello from a phone")))
         calls = [(f, d) for _, f, d in seen]
         self.assertIn((0x204, bytes([0, 0x17, 1])), calls)
-        log = self.logged()
-        self.assertIn(f"PPS object {self.pps}/services/iap2/nowplaying [media]", log)
-        self.assertIn(f"PPS object {self.pps}/system/clock (", log)
-        self.assertIn("  | title::Hello from a phone", log)
-        self.assertIn(f"showing source pps {self.pps}/services/iap2/nowplaying#title (automatic)", log)
         self.assertEqual(bridge.questions, [])  # setting Ask the media FBlocks off
 
         # A Chinese line: UTF-16 on the plane too.
-        (self.pps / "services/iap2/nowplaying").write_text(
-            pps_object("nowplaying", title=("", "你好 世界"), artist=("", "Someone")))
+        bridge.status(0xCE4, track("你好 世界", "Someone"))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(0x1A, "你好 世界")))
-        self.assertIn(f"PPS {self.pps}/services/iap2/nowplaying#title: '你好 世界'", self.logged())
 
-        # Nothing playing: the panel is given back.
-        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", ""), artist=("", "")))
+        # The track information emptied: the panel is given back.
+        bridge.status(0xCE4, b"\x01")
         seen = bridge.wait_for(lambda f, d: (f, d) == (0x204, bytes([0, 0x17, 0])))
         calls = [(f, d) for _, f, d in seen]
         self.assertIn((0x210, latin(0x1A, "")), calls)
         self.assertIn("the panel is taken off the cluster", self.logged())
 
-        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "Again")))
+        bridge.status(0xCE4, track("Again", "Someone"))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, latin(0x1A, "Again")))
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=10), 0, self.logged())
@@ -272,9 +331,9 @@ class ServiceTest(unittest.TestCase):
 
     def test_a_long_line_scrolls_to_the_left(self):
         line = "这是一句很长很长的歌词用来测试滚动"  # 17 characters, the field 9 wide
-        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", line)))
         bridge = Bridge(self.CLASSIC)
-        self.launch(bridge, long="fast")  # 250 ms a step
+        self.launch(bridge, long="fast", most_query="off")  # 250 ms a step
+        bridge.status(0xCE4, track(line))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:9])))
         start = time.monotonic()
         texts = self.field_texts(bridge, 5.5)
@@ -284,13 +343,13 @@ class ServiceTest(unittest.TestCase):
         self.assertGreater(texts[0][0] - start, 0.9)  # held at its start first
         steps = [b[0] - a[0] for a, b in zip(texts, texts[1:])]
         self.assertTrue(all(0.15 < s < 0.5 for s in steps), steps)
-        self.assertIn(f"cluster text: '{line}' (34 cells, scrolls: 8 steps)", self.logged())
+        self.assertIn("cluster text: 34 cells, scrolls: 8 steps", self.logged())
 
     def test_long_lines_in_pages(self):
         line = "这是一句很长很长的歌词用来测试滚动"
-        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", line)))
         bridge = Bridge(self.CLASSIC)
-        self.launch(bridge, long="pages", width="8")
+        self.launch(bridge, long="pages", width="8", most_query="off")
+        bridge.status(0xCE4, track(line))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:8])))
         start = time.monotonic()
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[8:16])), timeout=5)
@@ -299,107 +358,90 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.field_texts(bridge, 4), [])  # the last page stays
 
     def test_more_texts_than_room_are_logged_once(self):
-        """Seen on a car: more PPS texts than the table holds, which pushed each
-        other out and were logged as new every half second, flooding the log."""
-        many = self.pps / "services/multimedia/iap2_wifi"
-        many.mkdir(parents=True)
-        (many / "nowplaying").write_text(pps_object(
-            "nowplaying", MediaItemTitle=("", "这一句是歌词"), PlaybackStatus=("", "Playing"),
-            PlaybackElapsedTimeInMilliseconds=("", "185136"), PlaybackSpeed=("", "1.00x"),
-            **{f"State{i}": ("", f"state {i}") for i in range(40)}))
-        for name in ("renderer", "player", "music"):
-            (many / name).write_text(pps_object(name, **{f"Mode{i}": ("", f"mode {i}") for i in range(40)}))
-        (many / "location").write_text(pps_object("location", VehicleSpeedData=("", "fast")))
-        protocols = self.pps / "config/iap2/protocols"
-        protocols.mkdir(parents=True)
-        (protocols / "com.bmw.a4a").write_text(pps_object("com.bmw.a4a", match=("", "yes")))
-        self.pps_roots = f"{self.pps}:{self.dir}/var-pps"  # the second missing, as on the car
+        """Seen on a car (0.2.1, with PPS): more texts than the table holds
+        pushed each other out and were logged as new every half second."""
         bridge = Bridge(self.CLASSIC)
         self.launch(bridge, most_query="off")
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "这一句是歌词")))
-        time.sleep(3)
-        log = self.logged()
-        news = [l for l in log.splitlines() if "new PPS text" in l]
+        bridge.wait_for(lambda f, d: f == 0xC04)
+        for _ in range(2):
+            for inst in range(120):
+                bridge.end.send(message(0x0102, 0xFFFF, 0x31, inst, 0x434, 0xC,
+                                        b"\x00\x05\x12" + f"text {inst}".encode() + b"\0"))
+                time.sleep(0.002)
+            time.sleep(0.5)
+        self.wait_logged("new MOST text 31.00.434 #1")
+        time.sleep(1)
+        news = [l for l in self.logged().splitlines() if "new MOST text" in l]
         self.assertEqual(len(news), len(set(news)), "\n".join(news[:20]))
-        self.assertNotIn("PlaybackElapsedTimeInMilliseconds", "\n".join(news))  # numbers: no text
-        self.assertNotIn("#PlaybackSpeed", self.report())
-        self.assertIn(f"PPS object {many}/location (", log)  # listed
-        self.assertNotIn(f"PPS object {many}/location [media]", log)  # not read
-        self.assertNotIn(f"PPS object {protocols}/com.bmw.a4a [media]", log)
-        self.assertEqual(log.count("cannot be listed"), 1)  # the missing root, once
+        self.assertLessEqual(len(news), 120)
 
     def test_car_data_is_read_and_a_pinned_source_of_0_2_is_forgotten(self):
-        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))
         (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text(
             '1 {"title":"From car data","artist":"X"}\n')
         (self.dir / "data").mkdir()
         (self.dir / "data" / "choice").write_text("cds entertainment.md.statusMetaInfo.title\n")
         bridge = Bridge(self.CLASSIC)
         self.launch(bridge, caps="service,most,live-settings,car-data", most_query="off")
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From PPS")))  # PPS scores higher
-        self.wait_logged('car data entertainment.md.statusMetaInfo: {"title":"From car data","artist":"X"}')
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From car data")))
+        self.wait_logged("car data entertainment.md.statusMetaInfo: read, ")
+        self.assertNotIn("From car data", self.logged())
+        self.assertIn("showing source cds entertainment.md.statusMetaInfo.title (automatic)", self.logged())
         self.assertIn("the source pinned by 0.2 is forgotten: automatic", self.logged())
         self.assertFalse((self.dir / "data" / "choice").exists())
 
-    def test_the_song_its_progress_and_its_artwork_for_the_screen(self):
-        """CarPlay's nowplaying as a car has it (car lyrics on: the title is the
-        line, the artist "artist — song"); the artwork found by its size."""
-        art = self.dir / "shm" / "iap2" / "artwork"
-        art.mkdir(parents=True)
-        (art / "other.jpg").write_bytes(b"\xff\xd8\xff" + b"x" * 100)
-        (art / "164").write_bytes(b"\xff\xd8\xff\xe0" + b"y" * 1196)
-        np = self.pps / "services/multimedia/iap2_wifi"
-        np.mkdir(parents=True)
-
-        def song(title, elapsed, status="Playing"):
-            (np / "nowplaying").write_text(pps_object(
-                "nowplaying", MediaItemTitle=("", title), MediaItemArtist=("", "洪启 — 我想，我想"),
-                MediaItemAlbumTitle=("", "一个人的旅行"), PlaybackAppName=("", "波点音乐"),
-                PlaybackStatus=("", status), PlaybackElapsedTimeInMilliseconds=("n", str(elapsed)),
-                MediaItemPlaybackDurationInMilliseconds=("n", "225000"),
-                MediaItemArtworkFileTransferIdentifier=("n", "164"), MediaItemArtworkSize=("n", "1200")))
-
-        song("风吹过山岗", 61000)
-        self.art_roots = str(self.dir / "shm")
+    def test_the_player_plays_while_its_track_time_ticks(self):
+        """CarPlay's player is the AuxiliaryInput instance whose track time
+        ticks: playing while it does, paused once it has not for 2.5 s; its
+        TrackPosition tells one song from another (asked for when the player
+        is new). The screen's report carries it."""
         bridge = Bridge(self.PLANE)
         self.launch(bridge, most_query="off")
+        bridge.position = b"\x00\x00\x00\x01"
+        bridge.status(0xCE4, track("风吹过山岗"))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(0x1A, "风吹过山岗")))
-        self.wait_logged("song (first): '我想，我想' by '洪启', album '一个人的旅行', Playing, 1:01 of 3:45, "
-                         "app '波点音乐', artwork 164 (1200 bytes), lyrics on: '风吹过山岗'")
-        self.wait_logged(f"artwork 164: {art}/164 (JPEG, ff d8 ff e0;")
-        song("我想 在每一个清晨", 64000)
-        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(0x1A, "我想 在每一个清晨")))
+        self.wait_report("\nM\t0\t-\t00000000\n")  # no player yet
+        bridge.ticking = True
+        self.wait_logged(f"media player: 24.70 at {AUX:04x} (its track time)")
+        report = self.wait_report("\nM\t1\tPlaying\t")
+        first = re.search(r"\nM\t1\tPlaying\t([0-9a-f]{8})\n", report)
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            report = self.report()
-            if "\t我想 在每一个清晨\t风吹过山岗\n" in report and f"{art}/164" in report:
-                break
+        while (not first or first.group(1) == "00000000") and time.monotonic() < deadline:
             time.sleep(0.1)
-        fields = [l for l in report.splitlines() if l.startswith("M\t")][0].split("\t")
-        self.assertEqual(fields[1:4], ["1", "Playing", "64000"], report)
-        self.assertEqual(fields[5:10], ["225000", "164", "1200", "1", f"{art}/164"], report)
-        self.assertEqual(fields[10:], ["我想，我想", "洪启", "一个人的旅行", "波点音乐"], report)
-        self.assertIn("S\tpps ", report)
-        self.assertIn("\t我想 在每一个清晨\t风吹过山岗\n", report)
-        # The lyric line alone does not log the song again.
-        songs = [l for l in self.logged().splitlines() if "song (first): '" in l or "song: '" in l]
-        self.assertEqual(len(songs), 1, "\n".join(songs))
+            first = re.search(r"\nM\t1\tPlaying\t([0-9a-f]{8})\n", self.report())
+        self.assertTrue(first and first.group(1) != "00000000", self.report())
+        self.assertIn((0x24, 0x70, 0x434, 1), bridge.questions)  # its song asked for
 
-        song("我想 在每一个清晨", 70000, status="Paused")
-        self.wait_logged("song: '我想，我想' by '洪启', album '一个人的旅行', Paused, 1:10 of 3:45")
+        # The track time stops: paused, after 2.5 s.
+        bridge.ticking = False
+        stopped = time.monotonic()
+        self.wait_report(f"\nM\t1\tPaused\t{first.group(1)}\n", timeout=6)
+        self.assertGreater(time.monotonic() - stopped, 1.9)
+        self.wait_logged("paused, with no command seen on MOST in the 5000 ms before")
+        # It ticks again: playing.
+        bridge.ticking = True
+        self.wait_report(f"\nM\t1\tPlaying\t{first.group(1)}\n", timeout=3)
+        self.wait_logged("playing, with no command seen on MOST in the 2500 ms before")
+
+        # Another TrackPosition: another song.
+        bridge.move(b"\x00\x00\x00\x02")
+        self.wait_logged("another song, with no command seen on MOST in the 2500 ms before")
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and f"\nM\t1\tPlaying\t{first.group(1)}\n" in self.report():
+            time.sleep(0.05)
+        self.assertRegex(self.report(), r"\nM\t1\tPlaying\t[0-9a-f]{8}\n")
+        self.assertNotIn(f"\nM\t1\tPlaying\t{first.group(1)}\n", self.report())
+        # Another instance's TrackPosition is not the player's song.
+        news = self.logged().count("another song")
+        bridge.status(0x434, b"\x00\x00\x00\x09", inst=0x53)
+        time.sleep(1)
+        self.assertEqual(self.logged().count("another song"), news)
+        # The line stays what the cluster shows: the track text.
+        self.assertIn("\t风吹过山岗\t", self.report())
 
     def test_play_pause_next_and_previous_learned_and_tried(self):
-        """The CarPlay player is the AuxiliaryInput instance whose track time
-        ticks; a command iDrive sends it, followed by a pause, is learned;
-        the screen's presses go to it and are checked against the song."""
-        np = self.pps / "services/multimedia/iap2_wifi"
-        np.mkdir(parents=True)
-
-        def song(name, status="Playing", elapsed=30000):
-            (np / "nowplaying").write_text(pps_object(
-                "nowplaying", MediaItemTitle=("", "一句歌词"), MediaItemArtist=("", "歌手 — " + name),
-                PlaybackStatus=("", status), PlaybackElapsedTimeInMilliseconds=("n", str(elapsed)),
-                MediaItemPlaybackDurationInMilliseconds=("n", "200000")))
+        """A command iDrive sends the player, followed by a pause (its track
+        time stopping), is learned; the screen's presses go to the player and
+        are checked against its track time and TrackPosition."""
 
         def press(kind):
             (self.dir / "data" / "command").write_text(f"{int(time.monotonic() * 1000)} {kind}\n")
@@ -413,71 +455,89 @@ class ServiceTest(unittest.TestCase):
                 time.sleep(0.05)
             self.fail(f"24.70.{fkt:03X} {data.hex()} not sent: {bridge.sends}\n" + self.logged()[-2000:])
 
-        song("第一首")
         bridge = Bridge(self.PLANE)
+        bridge.position = b"\x00\x00\x00\x01"
         self.launch(bridge, most_query="off")
+        bridge.wait_for(lambda f, d: f == 0xC04)
         # No player yet: a press says so.
-        self.wait_logged("song (first): '第一首'")
         press("next")
         self.wait_logged("control next: no media player seen yet")
-        bridge.status(0xC8E, b"\x00\x00\x00\x02\xd3\x30\x00\x03\xc0\xf0", inst=0x70)
+        bridge.ticking = True
         self.wait_logged(f"media player: 24.70 at {AUX:04x} (its track time)")
+        self.wait_report("\nM\t1\tPlaying\t")
 
-        # iDrive pauses: its command, then PPS says Paused.
+        # iDrive pauses: its command, then the track time stops.
         bridge.end.send(message(0x2024, AUX, 0x24, 0x70, 0x200, 0, b"\x02"))
-        self.wait_logged("media command seen: 24.70 200 0 02 from 2024")
-        song("第一首", status="Paused")
-        self.wait_logged("control pause: 200 0 02 (iDrive sent it, then paused), kept")
+        bridge.ticking = False
+        self.wait_logged("media command seen: 24.70.200 op 0, 1 bytes, from 2024")
+        self.wait_logged("control pause: 200 0 02 (iDrive sent it, then paused), kept", timeout=6)
         self.assertEqual((self.dir / "data" / "controls").read_text(), "pause 200 0 02\n")
 
         # Play: the first candidate, iDrive's "hu:play", and it works.
         press("play")
         sent(0xCCF, b"\x01hu:play\x00")
-        song("第一首", status="Playing")
+        bridge.ticking = True
         self.wait_logged("control play worked: playing after")
         self.wait_logged("control play: CCF 0 0168753a706c617900 (it worked), kept")
 
         # Next: iDrive's own on a car (the track position stepped up) does
         # nothing here, the second candidate works.
+        time.sleep(0.4)  # presses closer than 300 ms are one
         press("next")
         sent(0x434, b"\x00\x00\x00\x01", op=3)
         self.wait_logged("control next: no effect in 3 s (434 3 00000001); next time another command", timeout=6)
         press("next")
         sent(0xC90, b"")
-        song("第二首")
+        # The phone goes to the next song; asked twice a second, the player
+        # tells its new TrackPosition.
+        asked = sum(1 for q in bridge.questions if q == (0x24, 0x70, 0x434, 1))
+        bridge.position = b"\x00\x00\x00\x02"
         self.wait_logged("control next worked: another song after")
+        self.assertGreater(sum(1 for q in bridge.questions if q == (0x24, 0x70, 0x434, 1)), asked)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and "next" not in (self.dir / "data" / "controls").read_text():
             time.sleep(0.05)
         self.assertEqual((self.dir / "data" / "controls").read_text(),
                          "play CCF 0 0168753a706c617900 ok\npause 200 0 02\nnext C90 0 - ok\n")
-        report = self.report()
-        self.assertRegex(report, r"\nK\t\d+\tnext\tworked\t1\n")
+        self.assertRegex(self.wait_report("\tnext\tworked\t"), r"\nK\t\d+\tnext\tworked\t1\n")
 
     def test_the_source_setting_limits_the_automatic_choice(self):
-        (self.pps / "services/iap2/nowplaying").write_text(pps_object("nowplaying", title=("", "From PPS")))
         (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text('1 {"title":"From car data"}\n')
         bridge = Bridge(self.CLASSIC)
         self.launch(bridge, caps="service,most,live-settings,car-data", source="cds", most_query="off")
+        bridge.status(0xCE4, track("From MOST"))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From car data")))
+        time.sleep(1)
+        self.assertNotIn((0x210, text16(2, "From MOST")), [(f, d) for _, f, d in bridge.taken()])
+        self.assertIn("source cds,", self.logged())
+
+    def test_a_stored_pps_source_is_automatic(self):
+        """0.3.5's choice "pps" is no longer one: the service takes it as auto."""
+        (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text('1 {"title":"From car data"}\n')
+        bridge = Bridge(self.CLASSIC)
+        self.launch(bridge, caps="service,most,live-settings,car-data", source="pps", most_query="off")
+        bridge.status(0xCE4, track("From MOST"))
+        bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From MOST")))
+        self.assertIn("source auto (stored: no longer a choice),", self.logged())
 
     def test_the_demo_shows_lines_by_themselves(self):
         bridge = Bridge(self.CLASSIC)
-        self.launch(bridge, demo="on", pps="off", most_query="off")
+        self.launch(bridge, demo="on", most_query="off")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "演示：第一句歌词")))
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "Demo: a short line")), timeout=6)
         line = "第三句比较长，看看仪表上的文字向左滚动"
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[:9])), timeout=6)
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, line[-9:])), timeout=8)  # through to its end
 
-    def test_strings_anywhere_on_the_bus_are_candidates(self):
-        """A message of any FBlock with a text in it: logged and kept, but not
-        shown by itself unless its function looks like the track's."""
+    def test_a_players_track_text_is_a_candidate(self):
+        """A media FBlock's text (here a player's, 31): kept, and shown when
+        its function looks like the track's."""
         bridge = Bridge(self.CLASSIC)
-        self.launch(bridge, pps="off", most_query="off")
+        self.launch(bridge, most_query="off")
         bridge.wait_for(lambda f, d: f == 0xC04)
-        bridge.end.send(message(0x0102, 0xFFFF, 0x31, 0x02, 0x434, 0xC, b"\x00\x05" + b"\x12Song title\x00"))
-        self.wait_logged("new MOST text 31.02.434 #1 (op c, from 0102, encoding 12): 'Song title'")
+        payload = b"\x00\x05" + b"\x12Song title\x00"
+        bridge.end.send(message(0x0102, 0xFFFF, 0x31, 0x02, 0x434, 0xC, payload))
+        self.wait_logged(f"new MOST text 31.02.434 #1 (op c, from 0102, {len(payload)} bytes, encoding 12)")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "Song title")))
 
     def test_a_silent_cluster_gets_nothing_shown(self):

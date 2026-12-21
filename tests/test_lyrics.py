@@ -27,18 +27,6 @@ FORM = os.environ.get("NBT_APP_FORM", "native")  # the Makefile's FORM
 PUSH, BACK = 1 << 0, 1 << 2  # the SDK's nbt/controller_wire.h
 
 
-def png(width, height):
-    """A small RGB PNG: a gradient."""
-    import struct
-    import zlib
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    rows = b"".join(b"\0" + bytes(c for x in range(width) for c in (x * 6, y * 8, 200)) for y in range(height))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-
-
 def controller_state(sequence, keys=0, rotation=0):
     return struct.pack("<BBBBIIi", 0x43, 1, 1, 0, sequence, keys, rotation)
 
@@ -161,15 +149,12 @@ class UserLaunchTest(unittest.TestCase):
 
     def test_the_music_page_shows_the_services_report(self):
         """With a service (caps service): the screen reads its report every
-        moment, draws the lyrics with the package's font files and the
-        song's artwork (a PNG here)."""
-        cover = self.tmp / "cover.png"
-        cover.write_bytes(png(40, 30))
+        moment and draws the lyrics with the package's font files; the
+        player's state comes from MOST (no artwork, artist or progress)."""
         now_ms = int(time.monotonic() * 1000)
         report = (f"R\t{now_ms + 100000}\tshowing\tplane\t257\t10\t10\t0\t0\t0\t3\t1\t42\t7\t1\t1f:221x158\n"
-                  "S\tpps /pps/iap2/nowplaying#MediaItemTitle\tauto\t第一句歌词\t第一句歌词\t\n"
-                  f"M\t1\tPlaying\t1000\t{now_ms}\t200000\t164\t{cover.stat().st_size}\t1\t{cover}\t"
-                  "我想，我想\t洪启\t一个人的旅行\t波点音乐\n"
+                  "S\tmost 24.70.CE4 #1\tauto\t第一句歌词\t第一句歌词\t\n"
+                  "M\t1\tPlaying\t4a95f382\n"
                   "E\n")
         app = self.start(caps="show,controller,service", assets=str(ROOT / "assets"), debug_log="on")
         app.wait(r"fonts: \S+ regular \d+ bytes, bold \d+ bytes")
@@ -186,7 +171,6 @@ class UserLaunchTest(unittest.TestCase):
                 pass
         else:
             self.fail(app.seen[-20:])
-        app.wait(r"artwork: " + re.escape(str(cover)) + r", 40x30, shown")
         # The next line, within a moment.
         stamp = int(time.monotonic() * 1000)
         (self.tmp / "report").write_text(report.replace(str(now_ms + 100000), str(stamp))
@@ -291,7 +275,8 @@ class PackageTest(unittest.TestCase):
             self.assertIn("bridge=1.10\n", out)
             self.assertIn("bridge-uses=show,controller\n", out)
             self.assertIn("bridge-optional=status,live-settings,gamepad,touch,service,most,car-data\n", out)
-            self.assertIn("bridge-most=rx:*.*.*,tx:82.00.*,tx:24.*.*,", out)
+            self.assertIn("bridge-most=rx:52.00.CFF,rx:82.00.*,rx:24.*.200,", out)
+            self.assertNotIn("rx:*.", out)
             self.assertIn("entertainment.md.statusMetaInfo", out)
 
 

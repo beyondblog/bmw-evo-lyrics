@@ -52,20 +52,10 @@ bool parse(char* text, uint64_t now_ms, Report* r) {
       put(r->piece, sizeof(r->piece), f[3]);
       put(r->line, sizeof(r->line), f[4]);
       put(r->previous, sizeof(r->previous), f[5]);
-    } else if (!strcmp(f[0], "M") && n >= 14) {
+    } else if (!strcmp(f[0], "M") && n >= 4) {
       r->present = atoi(f[1]) != 0;
       put(r->status, sizeof(r->status), strcmp(f[2], "-") ? f[2] : "");
-      r->elapsed_ms = number(f[3]);
-      r->elapsed_at_ms = strtoull(f[4], NULL, 10);
-      r->duration_ms = number(f[5]);
-      r->artwork_id = number(f[6]);
-      r->artwork_size = number(f[7]);
-      r->lyrics_on = atoi(f[8]) != 0;
-      put(r->artwork, sizeof(r->artwork), f[9]);
-      put(r->name, sizeof(r->name), f[10]);
-      put(r->artist, sizeof(r->artist), f[11]);
-      put(r->album, sizeof(r->album), f[12]);
-      put(r->app, sizeof(r->app), f[13]);
+      r->song = static_cast<uint32_t>(strtoul(f[3], NULL, 16));
     } else if (!strcmp(f[0], "K") && n >= 5) {
       r->presses = number(f[1]);
       put(r->control, sizeof(r->control), f[2]);
@@ -82,15 +72,6 @@ bool parse(char* text, uint64_t now_ms, Report* r) {
 
 bool playing(const Report& r) { return r.present && !strcmp(r.status, "Playing"); }
 
-bool paused(const Report& r) {
-  return r.present && (!strcmp(r.status, "Paused") || !strcmp(r.status, "Stopped"));
-}
-
-uint32_t position(const Report& r, uint64_t now_ms) {
-  uint64_t at = r.elapsed_ms;
-  if (playing(r) && r.elapsed_at_ms && now_ms > r.elapsed_at_ms) at += now_ms - r.elapsed_at_ms;
-  if (r.duration_ms && at > r.duration_ms) at = r.duration_ms;
-  return static_cast<uint32_t>(at);
-}
+bool paused(const Report& r) { return r.present && !strcmp(r.status, "Paused"); }
 
 }  // namespace report

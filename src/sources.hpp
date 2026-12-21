@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-/* Where the song's title may be on the head unit, all watched at once:
+/* Where the song's title may be on the head unit, both watched at once:
  *
- * - MOST: every message the package may receive (the whole bus), its
- *   strings; the media FBlocks (AuxiliaryInput 0x24, the players 0x31 and
- *   0x32) are also asked (Get) for their track information now and then.
- * - PPS: QNX's persistent publish/subscribe objects (/pps, /var/pps), where
- *   the head unit keeps its iAP2 (CarPlay) and media renderer objects; the
- *   tree is listed and the media-looking objects are read twice a second.
+ * - MOST: the messages the package may receive (release/package.args,
+ *   --bridge-most: the media FBlocks' track and player functions, the
+ *   cluster's terminal), their strings; the media FBlocks (AuxiliaryInput
+ *   0x24, the players 0x31 and 0x32) are also asked (Get) for their track
+ *   information now and then.
  * - Car data: iDrive's own entertainment properties (capability car-data;
  *   NBT Manager turns their text into ASCII).
  *
- * Every text found goes into the candidate table; what is new or changed is
- * logged, so a drive with the phone's car lyrics on shows where the lines
- * arrive. */
+ * Every text found goes into the candidate table. The log tells where a
+ * text arrived (its key, its length); the texts themselves, and the car
+ * data's values, only in the debug log (setting Debug log), never a
+ * message's bytes. */
 #ifndef LYRICS_SOURCES_HPP
 #define LYRICS_SOURCES_HPP
 
@@ -22,7 +22,6 @@
 
 #include "candidates.hpp"
 #include "lyrics.hpp"
-#include "music.hpp"
 #include "most_port.hpp"
 #include "nbt/app/car_data.hpp"
 
@@ -85,76 +84,6 @@ class MostProbe : public MostPort::Listener {
   uint64_t change_window_;
   uint32_t messages_;
   uint32_t traffic_[256]; /* messages per FBlock this minute */
-};
-
-/* PPS: the tree under the roots, the media-looking objects read. */
-class PpsWatcher {
- public:
-  enum { kObjects = 600, kWatched = 32, kPath = 200 };
-  PpsWatcher();
-  /* `roots`: colon-separated directories ("/pps:/var/pps"). */
-  void init(cand::Table* table, Notes* notes, const char* roots);
-  void set_enabled(bool on) { enabled_ = on; }
-  void tick(uint64_t now_ms);
-  size_t objects() const { return count_; }
-  size_t watched() const { return watched_count_; }
-  /* The song of iAP2's "nowplaying" (the one playing, when there are two);
-   * its version counts the changes of its texts, state and artwork. */
-  const music::Song& song() const { return song_; }
-  uint32_t song_version() const { return song_version_; }
-
- private:
-  void read_song(const char* path, const lyrics::Attr* attrs, size_t n, uint64_t now_ms);
-
-  void scan(uint64_t now_ms);
-  void walk(const char* dir, int depth, uint64_t now_ms);
-  void read_object(size_t index, uint64_t now_ms, bool first);
-
-  cand::Table* table_;
-  Notes* notes_;
-  char roots_[256];
-  bool enabled_, scanned_;
-  uint64_t scanned_at_, read_at_;
-  char paths_[kObjects][kPath];
-  size_t count_;
-  size_t watched_[kWatched];
-  size_t watched_count_;
-  unsigned listed_;
-  uint32_t read_failures_;
-  music::Song song_;
-  char song_path_[kPath];
-  uint32_t song_version_;
-};
-
-/* The song's artwork: iAP2 publishes only its transfer's number and size,
- * not where it put the file. Each time those change, the folders where a
- * program keeps such files (LYRICS_ART_ROOTS, else /dev/shmem, /tmp,
- * /var/tmp, /fs/tmpfs, /var) are searched for a file of exactly that size;
- * where one was found is searched first the next time. All of it logged. */
-class ArtworkFinder {
- public:
-  enum { kPath = 256 };
-  ArtworkFinder();
-  void init(Notes* notes, const char* roots);
-  void tick(const music::Song& song, uint64_t now_ms);
-  /* The file found for the song's artwork; "" when none. */
-  const char* path() const { return path_; }
-
- private:
-  void search(uint32_t size, bool everywhere, uint64_t now_ms);
-  void walk(const char* dir, int depth, uint32_t size, uint64_t now_ms);
-
-  Notes* notes_;
-  char roots_[256];
-  char path_[kPath], found_dir_[kPath];
-  uint32_t id_, size_;     /* the artwork searched for */
-  unsigned tries_;
-  uint64_t tried_at_;
-  bool listed_;            /* the first search lists image files too */
-  /* One search's state. */
-  unsigned entries_, images_;
-  uint64_t newest_;
-  char best_[kPath];
 };
 
 /* Car data: the entertainment properties the package names. */

@@ -3,19 +3,27 @@
  * AuxiliaryInput player (FBlock 0x24) that publishes the song: the instance
  * whose AuxIn_TrackTime (0xC8E) ticks, 24.70 for CarPlay on NBT Evo.
  *
+ * The song's state comes from that player too (observed()): playing while
+ * its track time ticks (a changed C8E Status in the last kTickMs), paused
+ * when it is there and does not; the song is a hash of its latest
+ * TrackPosition (0x434) Status. Its position, name and length are unknown.
+ *
  * The commands' parameters are not documented (HmiMain3D names the
  * functions: DeckStatusAuxIn 0x200, AuxIn_NextTrackPosition 0xC90,
  * AuxIn_PreviousTrackPosition 0xC91), so the controller
  *  - learns: a command another client (iDrive, the steering wheel) sends to
- *    the player, followed within 2.5 s by the song pausing, playing or
- *    changing, is that action's command;
+ *    the player, followed within 2.5 s by the song playing or changing (a
+ *    pause: 2.5 s more, the time it takes to show), is that action's
+ *    command, when it is one the package may send (its MOST tx rules);
  *  - else tries candidates in turn, and checks each press: the song must
- *    pause, play or change within 3 s, else the next candidate goes next;
+ *    play or change within 3 s (pause: 5.5 s), else the next candidate
+ *    goes next;
  *  - keeps what worked (save()/load(), a file in the data folder).
  * Pure: host-tested. */
 #ifndef LYRICS_CONTROL_HPP
 #define LYRICS_CONTROL_HPP
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -44,14 +52,18 @@ bool command_parse(const char* text, Command* out);
 /* The song as the controller compares it. */
 struct State {
   bool present, playing, paused;
-  uint32_t song;       /* a hash of the song's name and album */
-  uint32_t elapsed_ms;
+  uint32_t song;       /* a hash of the player's TrackPosition (434) Status; 0 unknown */
+  uint32_t elapsed_ms; /* 0: unknown (MOST's track time is not read as a position) */
 };
+
+/* Playing while the player's track time changed this recently. */
+const uint64_t kTickMs = 2500;
 
 class Controller {
  public:
   typedef bool (*SendFn)(void* context, uint8_t fblock, uint8_t inst, const Command& command);
-  typedef void (*NoteFn)(void* context, const char* line);
+  /* `debug`: a line for the debug log only (bytes seen on the bus). */
+  typedef void (*NoteFn)(void* context, bool debug, const char* line);
 
   Controller();
   void init(SendFn send, NoteFn note, void* context);
@@ -61,6 +73,12 @@ class Controller {
                const uint8_t* data, size_t len, uint64_t now_ms);
   /* The song now, each step: what a command did; a press's time running out. */
   void song(const State& state, uint64_t now_ms);
+  /* The player's song as MOST tells it (on_most): for song(). */
+  State observed(uint64_t now_ms) const;
+  /* Each step: a Get of the player's TrackPosition when the player is new
+   * and twice a second while a next or previous waits for its effect (the
+   * Status that answers tells of another song). */
+  void ask(uint64_t now_ms);
   /* A button. */
   void press(Kind kind, uint64_t now_ms);
 
@@ -88,13 +106,15 @@ class Controller {
     Command command;
     uint64_t at;
   };
-  void tell_heard(const char* what, uint64_t now_ms);
+  void tell_heard(const char* what, uint64_t window_ms, uint64_t now_ms);
   struct Seen {
     Command command;
     uint64_t at;
     bool used;
   };
   void note(const char* format, ...);
+  void debug(const char* format, ...);
+  void say(bool debug, const char* format, va_list args);
   void learn(Kind kind, const Command& command, const char* how, bool verified);
   const Command* candidate(Kind kind) const;
   void event(int what, uint64_t now_ms); /* 0 paused, 1 playing, 2 another song, 3 the song again */
@@ -128,6 +148,19 @@ class Controller {
   Result last_result_;
   State last_;
   bool have_last_;
+  /* The song as MOST tells it: the player's track time, the latest
+   * TrackPosition Status of each instance. */
+  enum { kTracks = 8 };
+  struct Track {
+    uint8_t inst;
+    uint32_t hash;
+  };
+  Track tracks_[kTracks];
+  size_t track_count_, track_next_;
+  uint32_t tick_hash_;
+  uint64_t ticked_at_;
+  bool tick_seen_, asked_new_;
+  uint64_t asked_at_;
 };
 
 }  // namespace control

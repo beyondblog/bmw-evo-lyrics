@@ -13,16 +13,28 @@ nbt_6.5_armv7
 --bridge-uses
 show,controller
 # service: the text stays on the cluster while iDrive shows something else,
-# and starts with the car. most: the cluster's drawing terminal and the probe
-# of the bus for the song's title. car-data: iDrive's entertainment texts.
+# and starts with the car. most: the cluster's drawing terminal, the media
+# FBlocks' track texts and the player's state. car-data: iDrive's
+# entertainment texts.
 --bridge-optional
 status,live-settings,gamepad,touch,service,most,car-data
-# rx *.*.*: every message, for the texts in them (the song's title arrives
-# somewhere; the log says where). tx 82/00: the drawing calls. tx 24, 31, 32:
-# Get of the media FBlocks' track information (answers come as Status). sub:
-# AuxiliaryInput's track information, on the instances seen on NBT Evo.
+# Only what src/ reads and sends (no rule with a wildcard FBlock; 34 rules,
+# 422 bytes):
+# rx 52/00 CFF: the guidance moved between cluster and windscreen display
+#   (the text measured again). rx and tx 82/00: the cluster's terminal, its
+#   drawing calls and answers, and others drawing there.
+# rx 24 (AuxiliaryInput, any instance): 434 TrackPosition and CE4 track
+#   information (the title's texts; 434's Status is also the song's
+#   identity), C8E TrackTime (ticking: playing; it chooses the player), C8F
+#   and C9D (a player before one ticks), 200 DeckStatus, C90 and C91
+#   (next, previous) and CCF (iDrive's requests): iDrive's commands to the
+#   player, learned as presses, and the answers to ours.
+# tx 24: Get of 434, CE4 and 200; the media controls' commands, 200, 434
+#   (Increment, Decrement), C90, C91 and CCF ("hu:play").
+# rx and tx 31, 32 (the players): Get of 200 and 434, and their Status.
+# sub: AuxiliaryInput's track information, on the instances seen on NBT Evo.
 --bridge-most
-rx:*.*.*,tx:82.00.*,tx:24.*.*,tx:31.*.*,tx:32.*.*,sub:24.01.434,sub:24.01.CE4,sub:24.02.434,sub:24.02.CE4,sub:24.03.434,sub:24.03.CE4,sub:24.53.434,sub:24.53.CE4
+rx:52.00.CFF,rx:82.00.*,rx:24.*.200,rx:24.*.434,rx:24.*.C8E,rx:24.*.C8F,rx:24.*.C90,rx:24.*.C91,rx:24.*.C9D,rx:24.*.CCF,rx:24.*.CE4,rx:31.*.200,rx:31.*.434,rx:32.*.200,rx:32.*.434,tx:82.00.*,tx:24.*.200,tx:24.*.434,tx:24.*.C90,tx:24.*.C91,tx:24.*.CCF,tx:24.*.CE4,tx:31.*.200,tx:31.*.434,tx:32.*.200,tx:32.*.434,sub:24.01.434,sub:24.01.CE4,sub:24.02.434,sub:24.02.CE4,sub:24.03.434,sub:24.03.CE4,sub:24.53.434,sub:24.53.CE4
 # The car data the application reads (src/sources.cpp, CdsWatcher::kNames).
 --bridge-cds
 entertainment.md.statusMetaInfo,entertainment.rhmi.statusMetaInfo,entertainment.drive.statusMetaInfo,entertainment.descriptionCurrentSource,entertainment.multimedia,entertainment.md.statusCurrentSource
@@ -30,7 +42,7 @@ entertainment.md.statusMetaInfo,entertainment.rhmi.statusMetaInfo,entertainment.
 --setting
 cluster|Lyrics in the cluster|on|on,off
 --setting
-source|Automatic source|auto|auto,most,pps,cds
+source|Automatic source|auto|auto,most,cds
 --setting
 field|Cluster text field|top|top,middle,small
 --setting
@@ -41,8 +53,6 @@ long|Long lines|scroll|scroll,fast,slow,pages
 empty|When there is no title|blank|blank,keep
 --setting
 most_query|Ask the media FBlocks|on|on,off
---setting
-pps|Read PPS objects|on|on,off
 --setting
 layout|Cluster layout|auto|auto,classic,plane
 --setting
@@ -55,17 +65,17 @@ debug_log|Debug log|off|off,on
 release/icon.png
 --name
 Lyrics
-# What the phone app shows before an install.
+# What the phone app shows before an install. The whole manifest (these
+# texts, the settings and the bridge policies with the package's sizes and
+# digests) must stay within 2048 bytes: the MOST policy above takes 422, so
+# the texts are short (the README has the rest).
 --property
-Licence|MPL-2.0; fonts OFL-1.1; stb MIT
+Licence|MPL-2.0; fonts OFL-1.1
 --text
-The lyrics on the instrument cluster, and a music page on the screen.
+Lyrics on the cluster, and a music page on the screen.
 --text
-With a phone app's car lyrics on, the song's title is the current line.
+With a phone app's car lyrics on, the title is the current line.
 --text
-The screen: artwork, song, lyrics, progress and a waveform (simulated).
---text=
+Draws on the navigation panel; gives way to navigation.
 --text
-Draws on the cluster's navigation panel over MOST; gives way to the navigation.
---text
-Watches MOST, PPS and car data for the title and logs what it finds.
+Watches MOST and car data for the title.

@@ -192,17 +192,6 @@ size_t utf16_units(const char* utf8) {
   return units;
 }
 
-bool numeric(const char* text) {
-  bool digit = false;
-  for (const char* p = text; *p; ++p) {
-    if (*p >= '0' && *p <= '9')
-      digit = true;
-    else if (!strchr("+-.,: x", *p))
-      return false;
-  }
-  return digit;
-}
-
 bool is_ascii(const char* text) {
   for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p)
     if (*p < 0x20 || *p > 0x7E) return false;
@@ -420,33 +409,6 @@ size_t extract_strings(const uint8_t* data, size_t len, Found* out, size_t max) 
     } else {
       i = j > i ? j : i + 1;
     }
-  }
-  return count;
-}
-
-size_t parse_pps(const char* text, char* object, size_t object_size, Attr* attrs, size_t max) {
-  if (object_size) object[0] = 0;
-  size_t count = 0;
-  const char* p = text;
-  while (*p && count < max) {
-    const char* end = strchr(p, '\n');
-    const size_t n = end ? static_cast<size_t>(end - p) : strlen(p);
-    if (n && p[0] == '@') {
-      copy_text(object, object_size, p + 1, n - 1);
-    } else if (n && p[0] != '-' && p[0] != '#') {
-      /* name:encoding:value; the name has no colon. */
-      const char* c1 = static_cast<const char*>(memchr(p, ':', n));
-      const char* c2 = c1 ? static_cast<const char*>(memchr(c1 + 1, ':', n - static_cast<size_t>(c1 + 1 - p))) : NULL;
-      if (c1 && c2 && c1 > p) {
-        Attr& a = attrs[count];
-        copy_text(a.name, sizeof(a.name), p, static_cast<size_t>(c1 - p));
-        copy_text(a.encoding, sizeof(a.encoding), c1 + 1, static_cast<size_t>(c2 - c1 - 1));
-        copy_text(a.value, sizeof(a.value), c2 + 1, n - static_cast<size_t>(c2 + 1 - p));
-        ++count;
-      }
-    }
-    if (!end) break;
-    p = end + 1;
   }
   return count;
 }

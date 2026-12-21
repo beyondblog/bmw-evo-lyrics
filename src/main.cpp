@@ -4,16 +4,18 @@
  * With a phone app's "car lyrics" on (NetEase Cloud Music, QQ Music, Kugou...),
  * the phone sends the current line of the lyrics as the song's title, and
  * iDrive shows it where the title goes. This application finds that title on
- * the head unit (src/sources.hpp: MOST, PPS, iDrive's car data, all watched
- * at once and logged in full) and writes it on the cluster, in the
- * navigation's panel (src/cluster.hpp), as Compass draws there.
+ * the head unit (src/sources.hpp: MOST and iDrive's car data, watched at
+ * once) and writes it on the cluster, in the
+ * navigation's panel (src/cluster.hpp), as Compass draws there. The cluster
+ * draws the text with its own characters (a character it lacks shows as
+ * '?'); the package's fonts are the screen's.
  *
  * The package's background service does the work, so the text stays while
  * iDrive shows something else and comes with the car (NBT Manager: Start
  * with the car on). The application's screen is a music page (src/player.hpp):
- * the song, its artwork, the lyrics as they come, its progress and a
- * waveform, from the service's report. Under a manager without services the screen process works itself,
- * while it is open. */
+ * the lyrics as they come, whether the player plays (MOST: src/control.hpp)
+ * and a waveform, from the service's report. Under a manager without
+ * services the screen process works itself, while it is open. */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -29,7 +31,6 @@
 #include "cluster.hpp"
 #include "lyrics.hpp"
 #include "most_port.hpp"
-#include "music.hpp"
 #include "nbt/app/clock.hpp"
 #include "nbt/app/lifecycle.hpp"
 #include "nbt/app/log.hpp"
@@ -190,7 +191,7 @@ class Lyrics {
       : lifecycle_(NULL), have_most_(false), demo_(false), memory_(true), blank_when_empty_(true), max_cells_(18),
         filter_(cand::kAll), shown_index_(-1), fresh_(true), demo_at_(0),
         demo_line_(0), reported_at_(0), command_at_(0), command_stamp_(0), taps_(&probe_, &control_) {
-    value_[0] = piece_[0] = previous_[0] = published_[0] = published_art_[0] = 0;
+    value_[0] = piece_[0] = previous_[0] = published_[0] = 0;
     published_song_ = published_presses_ = published_result_ = 0;
     motion_.pages = false;
     motion_.step_ms = 400;
@@ -204,10 +205,6 @@ class Lyrics {
     engine_.init(&port_, &engine_log, NULL);
     have_most_ = port_.open();
     probe_.init(&table_, &notes_, &port_);
-    const char* roots = getenv("LYRICS_PPS_ROOTS");
-    pps_.init(&table_, &notes_, roots && *roots ? roots : "/pps:/var/pps");
-    const char* art = getenv("LYRICS_ART_ROOTS");
-    art_.init(&notes_, art && *art ? art : "/dev/shmem:/tmp:/var/tmp:/fs/tmpfs:/var");
     cds_.init(&table_, &notes_);
     control_.init(&send_command, &control_note, this);
     char path[300], text[512];
@@ -243,10 +240,10 @@ class Lyrics {
     const char* fieldname = s.get("field", "top");
     config.field = !strcmp(fieldname, "middle") ? cluster::kFieldMiddle
                                                 : !strcmp(fieldname, "small") ? cluster::kFieldSmall : cluster::kFieldTop;
-    const char* source = s.get("source", "auto");
-    filter_ = !strcmp(source, "most") ? cand::kOnlyMost
-                                      : !strcmp(source, "pps") ? cand::kOnlyPps
-                                                               : !strcmp(source, "cds") ? cand::kOnlyCds : cand::kAll;
+    /* "pps" (0.3.5 and before, which read PPS) and anything else: auto. */
+    const char* stored = s.get("source", "auto");
+    const char* source = !strcmp(stored, "most") ? "most" : !strcmp(stored, "cds") ? "cds" : "auto";
+    filter_ = !strcmp(source, "most") ? cand::kOnlyMost : !strcmp(source, "cds") ? cand::kOnlyCds : cand::kAll;
     /* The field's width in Chinese characters (two cells each), at most the
      * terminal's 24 units; how a longer line moves. */
     const int width = atoi(s.get("width", "9"));
@@ -256,14 +253,13 @@ class Lyrics {
     motion_.step_ms = !strcmp(longlines, "fast") ? 250 : !strcmp(longlines, "slow") ? 600 : 400;
     blank_when_empty_ = strcmp(s.get("empty", "blank"), "keep") != 0;
     probe_.set_query(strcmp(s.get("most_query", "on"), "off") != 0);
-    pps_.set_enabled(strcmp(s.get("pps", "on"), "off") != 0);
     demo_ = !strcmp(s.get("demo", "off"), "on");
     engine_.set_config(config, now_ms);
     fresh_ = true; /* the line set again */
-    nbt::app::log_info("settings: cluster %s, layout %s, field %s, source %s, %u characters wide, long lines %s, empty %s, MOST questions %s, PPS %s, demo %s",
-                       config.enabled ? "on" : "off", layout, fieldname, source, static_cast<unsigned>(max_cells_ / 2),
-                       longlines, blank_when_empty_ ? "blank" : "keep",
-                       s.get("most_query", "on"), s.get("pps", "on"), demo_ ? "on" : "off");
+    nbt::app::log_info("settings: cluster %s, layout %s, field %s, source %s%s, %u characters wide, long lines %s, empty %s, MOST questions %s, demo %s",
+                       config.enabled ? "on" : "off", layout, fieldname, source,
+                       strcmp(stored, source) ? " (stored: no longer a choice)" : "", static_cast<unsigned>(max_cells_ / 2),
+                       longlines, blank_when_empty_ ? "blank" : "keep", s.get("most_query", "on"), demo_ ? "on" : "off");
   }
 
   int fd() const { return port_.fd(); }
@@ -271,8 +267,6 @@ class Lyrics {
   void step(uint64_t now_ms) {
     port_.pump(&engine_, &taps_, now_ms);
     probe_.tick(now_ms);
-    pps_.tick(now_ms);
-    art_.tick(pps_.song(), now_ms);
     follow_controls(now_ms);
     cds_.tick(now_ms);
     /* The demo: lines that fit, and one that scrolls through once. */
@@ -306,11 +300,14 @@ class Lyrics {
       if (value_[0] && strcmp(value, value_) != 0) lyrics::copy_text(previous_, sizeof(previous_), value_);
       lyrics::copy_text(value_, sizeof(value_), value);
       scroller_.set(value_, max_cells_, motion_, now_ms);
-      if (value_[0])
-        nbt::app::log_info("cluster text: '%s' (%u cells, %s %u steps)", value_,
-                           static_cast<unsigned>(lyrics::cells(scroller_.text())),
-                           !scroller_.moves() ? "fits:" : motion_.pages ? "pages:" : "scrolls:",
-                           static_cast<unsigned>(scroller_.steps()));
+      /* Its size in the log; the text itself in the debug log. */
+      if (value_[0]) {
+        const unsigned cells = static_cast<unsigned>(lyrics::cells(scroller_.text()));
+        const char* how = !scroller_.moves() ? "fits:" : motion_.pages ? "pages:" : "scrolls:";
+        const unsigned steps = static_cast<unsigned>(scroller_.steps());
+        nbt::app::log_info("cluster text: %u cells, %s %u steps", cells, how, steps);
+        nbt::app::log_debug("cluster text: '%s' (%u cells, %s %u steps)", value_, cells, how, steps);
+      }
     }
     const lyrics::Piece part = scroller_.at(now_ms);
     lyrics::copy_text(piece_, sizeof(piece_), scroller_.text() + part.at, part.len);
@@ -345,17 +342,9 @@ class Lyrics {
         }
       }
     }
-    const music::Song& s = pps_.song();
-    control::State state;
-    state.present = s.present;
-    state.playing = music::playing(s);
-    state.paused = !strcmp(s.status, "Paused") || !strcmp(s.status, "Stopped");
-    char name[music::kText], artist[music::kText], both[2 * music::kText + 4];
-    music::names(s, name, sizeof(name), artist, sizeof(artist));
-    snprintf(both, sizeof(both), "%s|%s|%u", name, s.album, s.duration_ms);
-    state.song = music::hash(both);
-    state.elapsed_ms = music::position(s, now_ms);
-    control_.song(state, now_ms);
+    /* The song as the player tells it on MOST. */
+    control_.ask(now_ms);
+    control_.song(control_.observed(now_ms), now_ms);
     if (control_.take_changed()) {
       char path[300], text[512];
       control_.save(text, sizeof(text));
@@ -368,8 +357,18 @@ class Lyrics {
   static bool send_command(void* context, uint8_t fblock, uint8_t inst, const control::Command& c) {
     return static_cast<Lyrics*>(context)->port_.query(fblock, inst, c.fkt, c.op, c.data, c.len);
   }
-  static void control_note(void* context, const char* line) {
-    static_cast<Lyrics*>(context)->notes_.add(nbt::app::monotonic_ms(), "%s", line);
+  static void control_note(void* context, bool debug, const char* line) {
+    if (debug)
+      nbt::app::log_debug("%s", line);
+    else
+      static_cast<Lyrics*>(context)->notes_.add(nbt::app::monotonic_ms(), "%s", line);
+  }
+
+  /* The player's state for the report: its words and a key that changes
+   * with it. */
+  static const char* status_of(const control::State& s) { return s.playing ? "Playing" : s.paused ? "Paused" : "-"; }
+  static uint32_t key_of(const control::State& s) {
+    return s.song * 4u + (s.present ? 1u : 0u) + (s.playing ? 2u : 0u);
   }
 
   /* The report for the screen: tab-separated lines, "E" at the end. */
@@ -379,11 +378,11 @@ class Lyrics {
     engine_.sizes_text(sizes, sizeof(sizes));
     const cluster::Counters& c = engine_.counters();
     at += static_cast<size_t>(snprintf(
-        out + at, size - at, "R\t%llu\t%s\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%u\t%u\t%d\t%s\n",
+        out + at, size - at, "R\t%llu\t%s\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%u\t%d\t%s\n",
         static_cast<unsigned long long>(now_ms), have_most_ ? cluster::state_name(engine_.state()) : "no MOST channel",
         engine_.layout() == cluster::kLayoutPlane ? "plane" : engine_.layout() == cluster::kLayoutClassic ? "classic" : "-",
         engine_.terminal(), c.sent, c.answered, c.refused, c.timeouts, c.yields, c.texts, engine_.utf16_ok() ? 1 : 0,
-        probe_.messages(), static_cast<unsigned>(pps_.objects()), cds_.on() ? 1 : 0, sizes));
+        probe_.messages(), cds_.on() ? 1 : 0, sizes));
     char key[cand::kKey], value[cand::kValue], piece[cand::kValue], previous[cand::kValue];
     field(key, sizeof(key), shown_index_ >= 0 ? table_.at(static_cast<size_t>(shown_index_)).key : "");
     field(value, sizeof(value), value_);
@@ -391,17 +390,11 @@ class Lyrics {
     field(previous, sizeof(previous), previous_);
     at += static_cast<size_t>(snprintf(out + at, size - at, "S\t%s\t%s\t%s\t%s\t%s\n", key, "auto",
                                        piece, value, previous));
-    /* The song, for the screen's music page. */
-    const music::Song& song = pps_.song();
-    char name[music::kText], artist[music::kText], album[music::kText], app[64], art[sources::ArtworkFinder::kPath];
-    music::names(song, name, sizeof(name), artist, sizeof(artist));
-    field(album, sizeof(album), song.album);
-    field(app, sizeof(app), song.app);
-    field(art, sizeof(art), art_.path());
-    at += static_cast<size_t>(snprintf(
-        out + at, size - at, "M\t%d\t%s\t%u\t%llu\t%u\t%u\t%u\t%d\t%s\t%s\t%s\t%s\t%s\n", song.present ? 1 : 0,
-        song.status[0] ? song.status : "-", song.elapsed_ms, static_cast<unsigned long long>(song.elapsed_at_ms),
-        song.duration_ms, song.artwork_id, song.artwork_size, music::lyrics_on(song) ? 1 : 0, art, name, artist, album, app));
+    /* The player, for the screen's music page (no name, artist, position
+     * or artwork: MOST does not tell them here). */
+    const control::State st = control_.observed(now_ms);
+    at += static_cast<size_t>(snprintf(out + at, size - at, "M\t%d\t%s\t%08x\n", st.present ? 1 : 0, status_of(st),
+                                       st.song));
     at += static_cast<size_t>(snprintf(out + at, size - at, "K\t%u\t%s\t%s\t%d\n", control_.presses(),
                                        control::kind_name(control_.last_kind()),
                                        control::result_name(control_.last_result()), control_.has_player() ? 1 : 0));
@@ -413,16 +406,16 @@ class Lyrics {
    * every 5 s, with the heartbeat kept up). */
   void publish(uint64_t now_ms) {
     /* At once (but not more than about 7 times a second) when the line, the
-     * song or its artwork changed: the screen follows the lyrics. */
-    const bool news = strcmp(published_, value_) != 0 || published_song_ != pps_.song_version() ||
-                      strcmp(published_art_, art_.path()) != 0 || published_presses_ != control_.presses() ||
+     * player's state or a press changed: the screen follows the lyrics. */
+    const uint32_t player = key_of(control_.observed(now_ms));
+    const bool news = strcmp(published_, value_) != 0 || published_song_ != player ||
+                      published_presses_ != control_.presses() ||
                       published_result_ != static_cast<uint32_t>(control_.last_result());
     const uint64_t every = news ? 150u : memory_ ? 1000u : 5000u;
     if (reported_at_ && now_ms - reported_at_ < every) return;
     reported_at_ = now_ms;
     lyrics::copy_text(published_, sizeof(published_), value_);
-    lyrics::copy_text(published_art_, sizeof(published_art_), art_.path());
-    published_song_ = pps_.song_version();
+    published_song_ = player;
     published_presses_ = control_.presses();
     published_result_ = static_cast<uint32_t>(control_.last_result());
     static char text[kReportMax];
@@ -459,8 +452,6 @@ class Lyrics {
   cand::Table table_;
   sources::Notes notes_;
   sources::MostProbe probe_;
-  sources::PpsWatcher pps_;
-  sources::ArtworkFinder art_;
   sources::CdsWatcher cds_;
   control::Controller control_;
   bool have_most_, demo_, memory_, blank_when_empty_;
@@ -470,7 +461,7 @@ class Lyrics {
   cand::Filter filter_;
   int shown_index_;
   char value_[cand::kValue], piece_[cand::kValue], previous_[cand::kValue];
-  char published_[cand::kValue], published_art_[sources::ArtworkFinder::kPath];
+  char published_[cand::kValue];
   uint32_t published_song_;
   bool fresh_;
   uint64_t demo_at_;

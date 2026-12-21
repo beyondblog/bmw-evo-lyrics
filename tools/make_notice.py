@@ -61,8 +61,6 @@ def main():
         "Noto Sans CJK SC Regular and Bold, cut to the characters of tools/make_ttf.py and carried\n"
         "as the package's assets (assets/fonts), drawn with LVGL's Tiny TTF\n\n"
         + (ROOT / "assets/fonts/OFL.txt").read_text(),
-        "stb_image (https://github.com/nothings/stb), the screen's JPEG and PNG decoder for a\n"
-        "song's artwork (third_party/stb)\n\n" + (ROOT / "third_party/stb/LICENSE").read_text(),
         "picolibc, the C library of the NBT toolchain's runtime, linked statically "
         "(https://github.com/picolibc/picolibc)\n\n"
         + (runtime / "COPYING.picolibc").read_text() + RULE.lstrip("\n")

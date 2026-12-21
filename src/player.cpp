@@ -8,7 +8,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "artwork.hpp"
 #include "icons.hpp"
 #include "lyrics.hpp"
 #include "music.hpp"
@@ -28,7 +27,6 @@ namespace {
 const uint32_t kBackTop = 0x1d1236, kBackBottom = 0x07060d;
 const uint32_t kWhite = 0xffffff, kMuted = 0xa99cc4, kDim = 0x8a7fa3;
 const uint32_t kPurple = 0x8b5cf6, kPink = 0xd9468f, kOrange = 0xf59e0b;
-const uint32_t kTrack = 0x3a2d55;
 
 /* A whole file in memory; NULL when absent. */
 unsigned char* read_all(const char* path, size_t* size) {
@@ -103,11 +101,9 @@ int ease_out(int k) {
 Player::Player()
     : built_(false), width_(1280), height_(480), regular_data_(NULL), bold_data_(NULL), regular_size_(0),
       bold_size_(0), f_line_(NULL), f_prev_(NULL), f_name_(NULL), f_meta_(NULL), f_small_(NULL), f_note_(NULL),
-      art_box_(NULL), art_image_(NULL), art_note_(NULL), focus_(1), wanted_playing_(-1), wanted_until_(0),
-      presses_seen_(0), hint_until_(0), icon_playing_(false), app_(NULL), name_(NULL), meta_(NULL),
-      prev_(NULL), line_(NULL), track_(NULL), fill_(NULL), knob_(NULL), elapsed_(NULL), total_(NULL), line_y_(0),
-      prev_y_(0), wave_y_(0), wave_max_(0), track_x_(0), track_w_(0), fill_w_(-1), art_id_(0), art_pixels_(NULL),
-      art_shown_(false), line_at_(0), animating_(false), seed_(0), wave_t_(0), wave_at_(0) {
+      art_box_(NULL), art_note_(NULL), focus_(1), wanted_playing_(-1), wanted_until_(0), presses_seen_(0),
+      hint_until_(0), icon_playing_(false), app_(NULL), name_(NULL), meta_(NULL), prev_(NULL), line_(NULL), line_y_(0),
+      prev_y_(0), wave_y_(0), wave_max_(0), line_at_(0), animating_(false), seed_(0), wave_t_(0), wave_at_(0) {
   memset(bars_, 0, sizeof(bars_));
   memset(buttons_, 0, sizeof(buttons_));
   memset(icons_, 0, sizeof(icons_));
@@ -117,9 +113,7 @@ Player::Player()
   memset(flash_until_, 0, sizeof(flash_until_));
   hint_[0] = 0;
   memset(bar_h_, 0, sizeof(bar_h_));
-  memset(&art_dsc_, 0, sizeof(art_dsc_));
   s_app_[0] = s_name_[0] = s_meta_[0] = s_prev_[0] = s_line_[0] = 0;
-  s_elapsed_[0] = s_total_[0] = art_path_[0] = 0;
 }
 
 void Player::load_fonts(const char* assets) {
@@ -169,11 +163,11 @@ void Player::build(lv_obj_t* screen, int w, int h) {
   lv_obj_set_style_bg_grad_color(screen, lv_color_hex(kBackBottom), 0);
   lv_obj_set_style_bg_grad_dir(screen, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-  /* A soft glow behind the artwork. */
+  /* A soft glow behind the square with the note. */
   lv_obj_t* glow = plain(screen, S(36), S(36), S(328), S(328), kPurple, S(40));
   lv_obj_set_style_bg_opa(glow, LV_OPA_20, 0);
 
-  /* The artwork, or a gradient with a note. */
+  /* In place of the artwork (not known): a gradient with a note. */
   const int art = S(kArtSide), ax = S(56), ay = S(56);
   art_box_ = plain(screen, ax, ay, art, art, kPurple, S(28));
   lv_obj_set_style_bg_grad_color(art_box_, lv_color_hex(kPink), 0);
@@ -190,16 +184,6 @@ void Player::build(lv_obj_t* screen, int w, int h) {
   lv_obj_set_style_text_color(art_note_, lv_color_hex(kWhite), 0);
   lv_obj_set_style_text_opa(art_note_, LV_OPA_80, 0);
   lv_obj_center(art_note_);
-  art_image_ = lv_image_create(screen);
-  lv_obj_set_pos(art_image_, ax, ay);
-  lv_obj_set_hidden(art_image_, true);
-  art_shown_ = false;
-  if (art_pixels_ && art_dsc_.data) {
-    lv_image_set_src(art_image_, &art_dsc_);
-    lv_obj_set_hidden(art_image_, false);
-    lv_obj_set_hidden(art_box_, true);
-    art_shown_ = true;
-  }
 
   /* The right column. */
   const int x = S(392), cw = width_ - x - S(56);
@@ -264,7 +248,8 @@ void Player::build(lv_obj_t* screen, int w, int h) {
   /* Two lines at most, the second cut with dots. */
   lv_obj_set_height(line_, 2 * lv_font_get_line_height(f_line_));
 
-  /* The waveform: bars from purple to orange, centred on a line. */
+  /* The waveform: bars from purple to orange, centred on a line (where the
+   * progress was, under 0.3.5: no position is known now). */
   const int bar_w = S(10), gap = S(6), step = bar_w + gap;
   const int total = kBars * step - gap;
   const int x0 = (width_ - total) / 2;
@@ -277,23 +262,8 @@ void Player::build(lv_obj_t* screen, int w, int h) {
     bars_[i] = plain(screen, x0 + i * step, wave_y_ - bar_h_[i] / 2, bar_w, bar_h_[i], color, S(5));
   }
 
-  /* The progress: times at each end, the bar between. */
-  const int ty = S(436);
-  elapsed_ = text(screen, f_small_, kMuted, S(56), ty, S(100), LV_LABEL_LONG_MODE_CLIP);
-  total_ = text(screen, f_small_, kMuted, width_ - S(56) - S(100), ty, S(100), LV_LABEL_LONG_MODE_CLIP);
-  lv_obj_set_style_text_align(total_, LV_TEXT_ALIGN_RIGHT, 0);
-  track_x_ = S(170);
-  track_w_ = width_ - 2 * track_x_;
-  track_ = plain(screen, track_x_, S(448), track_w_, S(6), kTrack, S(3));
-  fill_ = plain(screen, track_x_, S(448), 0, S(6), kPurple, S(3));
-  lv_obj_set_style_bg_grad_color(fill_, lv_color_hex(kOrange), 0);
-  lv_obj_set_style_bg_grad_dir(fill_, LV_GRAD_DIR_HOR, 0);
-  knob_ = plain(screen, track_x_ - S(8), S(443), S(16), S(16), kWhite, S(8));
-  fill_w_ = -1;
-
   /* Everything shown again. */
   s_app_[0] = s_name_[0] = s_meta_[0] = s_prev_[0] = s_line_[0] = 0;
-  s_elapsed_[0] = s_total_[0] = 0;
   animating_ = false;
   built_ = true;
 }
@@ -316,65 +286,17 @@ void Player::set_line(const char* line, const char* previous, bool hint, uint64_
   animating_ = true;
 }
 
-void Player::set_art(const report::Report* r) {
-  const char* path = r ? r->artwork : "";
-  const uint32_t id = r ? r->artwork_id : 0;
-  if (!strcmp(path, art_path_) && id == art_id_) return;
-  snprintf(art_path_, sizeof(art_path_), "%s", path);
-  art_id_ = id;
-  bool ok = false;
-  if (*path) {
-    const int side = S(kArtSide);
-    if (!art_pixels_) art_pixels_ = static_cast<unsigned char*>(malloc(static_cast<size_t>(side) * side * 4));
-    const char* why = "";
-    int w = 0, h = 0;
-    ok = art_pixels_ && artwork::load(path, side, S(28), art_pixels_, &why, &w, &h);
-    if (ok) {
-      nbt::app::log_info("artwork: %s, %dx%d, shown", path, w, h);
-      memset(&art_dsc_, 0, sizeof(art_dsc_));
-      art_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
-      art_dsc_.header.cf = LV_COLOR_FORMAT_ARGB8888;
-      art_dsc_.header.w = static_cast<uint32_t>(side);
-      art_dsc_.header.h = static_cast<uint32_t>(side);
-      art_dsc_.header.stride = static_cast<uint32_t>(side * 4);
-      art_dsc_.data_size = static_cast<uint32_t>(side * side * 4);
-      art_dsc_.data = art_pixels_;
-      /* The same buffer each time (LVGL's image cache keeps its address):
-       * set again, drawn again. */
-      lv_image_set_src(art_image_, NULL);
-      lv_image_set_src(art_image_, &art_dsc_);
-      lv_obj_invalidate(art_image_);
-    } else {
-      nbt::app::log_info("artwork: %s not shown: %s", path, why);
-    }
-  }
-  if (!ok) lv_image_set_src(art_image_, NULL); /* the buffer stays, for the next */
-  if (ok != art_shown_) {
-    art_shown_ = ok;
-    if (ok) {
-      lv_obj_set_hidden(art_image_, false);
-      lv_obj_set_hidden(art_box_, true);
-    } else {
-      lv_obj_set_hidden(art_image_, true);
-      lv_obj_set_hidden(art_box_, false);
-    }
-  }
-}
-
 unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) {
   if (!built_) return 200;
   char a[2 * report::kText + 8], b[160];
-  const bool song = r && r->present && (r->name[0] || r->line[0]);
+  /* A player on MOST: playing or paused. */
+  const bool song = r && r->present;
   const bool playing = r && report::playing(*r);
   const bool paused = r && report::paused(*r);
 
-  /* The top line: the app and its state; the cluster's state. */
-  if (song) {
-    const char* state = playing ? txt::tr(txt::T_PLAYING) : paused ? txt::tr(txt::T_PAUSED) : r->status;
-    if (r->app[0] && state[0])
-      snprintf(b, sizeof(b), "%s · %s", r->app, state);
-    else
-      snprintf(b, sizeof(b), "%s", r->app[0] ? r->app : state);
+  /* The top line: the player's state. */
+  if (song && (playing || paused)) {
+    snprintf(b, sizeof(b), "%s", playing ? txt::tr(txt::T_PLAYING) : txt::tr(txt::T_PAUSED));
   } else {
     snprintf(b, sizeof(b), "%s", txt::tr(txt::T_TITLE));
   }
@@ -413,7 +335,8 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
     flashing = flashing || on;
   }
 
-  /* The song, or what the screen waits for. */
+  /* The lyrics, or what the screen waits for. No song's name, artist or
+   * album: MOST does not tell them here. */
   const char* name = "";
   const char* line = "";
   const char* previous = "";
@@ -422,27 +345,20 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
   if (!r) {
     name = txt::tr(missing ? txt::T_NO_REPORT : txt::T_STARTING);
     if (missing) snprintf(a, sizeof(a), "%s", txt::tr(txt::T_NO_REPORT_HINT));
-  } else if (!song && !r->line[0]) {
+  } else if (r->line[0]) {
+    line = r->line;
+    previous = r->previous;
+  } else if (song) {
+    /* A player, and no title found. */
+    line = txt::tr(txt::T_LYRICS_OFF);
+    hint = true;
+  } else {
     name = txt::tr(txt::T_WAITING);
     snprintf(a, sizeof(a), "%s", txt::tr(txt::T_WAITING_HINT));
-  } else {
-    name = r->name[0] ? r->name : "";
-    if (r->artist[0] && r->album[0])
-      snprintf(a, sizeof(a), "%s · %s", r->artist, r->album);
-    else
-      snprintf(a, sizeof(a), "%s", r->artist[0] ? r->artist : r->album);
-    if (r->line[0] && (r->lyrics_on || !r->present || strcmp(r->line, r->name) != 0)) {
-      line = r->line;
-      previous = r->previous;
-    } else if (r->present) {
-      line = txt::tr(txt::T_LYRICS_OFF);
-      hint = true;
-    }
   }
   set_text(name_, s_name_, sizeof(s_name_), name);
   set_text(meta_, s_meta_, sizeof(s_meta_), a);
   set_line(line, previous, hint, now_ms);
-  set_art(r);
 
   /* The line's entrance: 280 ms. */
   if (animating_) {
@@ -453,8 +369,9 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
     if (k >= 1000) animating_ = false;
   }
 
-  /* The waveform: moving while it plays, settling when it does not. */
-  const uint32_t seed = music::hash(r ? r->name : "");
+  /* The waveform: moving while it plays, settling when it does not; its
+   * shape changes with the song. */
+  const uint32_t seed = r ? r->song : 0;
   if (seed != seed_) seed_ = seed;
   if (wave_at_ && playing) wave_t_ += now_ms - wave_at_;
   wave_at_ = now_ms;
@@ -472,29 +389,6 @@ unsigned Player::update(const report::Report* r, bool missing, uint64_t now_ms) 
       moving = true;
     }
   }
-
-  /* The progress. */
-  const uint32_t at = r && r->present ? report::position(*r, now_ms) : 0;
-  const uint32_t length = r && r->present ? r->duration_ms : 0;
-  if (length) {
-    music::clock_text(at, b, sizeof(b));
-    set_text(elapsed_, s_elapsed_, sizeof(s_elapsed_), b);
-    music::clock_text(length, b, sizeof(b));
-    set_text(total_, s_total_, sizeof(s_total_), b);
-  } else {
-    set_text(elapsed_, s_elapsed_, sizeof(s_elapsed_), song ? "0:00" : "");
-    set_text(total_, s_total_, sizeof(s_total_), song ? "--:--" : "");
-  }
-  const int fill = length ? static_cast<int>(static_cast<uint64_t>(at) * track_w_ / length) : 0;
-  if (fill != fill_w_) {
-    fill_w_ = fill;
-    lv_obj_set_width(fill_, fill);
-    lv_obj_set_x(knob_, track_x_ + fill - S(8));
-  }
-  const bool show_bar = song && length;
-  if (show_bar == lv_obj_is_hidden(knob_)) lv_obj_set_hidden(knob_, !show_bar);
-  if (show_bar == lv_obj_is_hidden(fill_)) lv_obj_set_hidden(fill_, !show_bar);
-  if (song == lv_obj_is_hidden(track_)) lv_obj_set_hidden(track_, !song);
 
   if (animating_ || playing || moving || flashing) return 40; /* 25 frames a second */
   return 250;

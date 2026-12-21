@@ -3,10 +3,12 @@
  * the end (Lyrics::report in main.cpp writes them).
  *
  *   R  stamp state layout terminal sent answered refused timeouts yields
- *      texts utf16 most pps cds sizes
+ *      texts utf16 most cds sizes
  *   S  key mode piece line previous      the cluster's text and the one before
- *   M  present status elapsed elapsed_at duration artwork_id artwork_size
- *      lyrics_on artwork_path name artist album app
+ *   M  present status song            the player as MOST tells it: Playing,
+ *                                     Paused or -; the song's hash (hex, 0
+ *                                     unknown). No name, artist, album,
+ *                                     position or artwork: those came from PPS
  *   K  presses kind result player     the last button press and what it did
  *   E
  *
@@ -19,18 +21,16 @@
 
 namespace report {
 
-const size_t kText = 200, kPath = 256;
+const size_t kText = 200;
 
 struct Report {
   char state[24], layout[8];
   unsigned host;
   char key[160], mode[8], piece[kText], line[kText], previous[kText];
-  /* The song (PPS nowplaying). */
-  bool present, lyrics_on;
+  /* The player (MOST: src/control.hpp). */
+  bool present;
   char status[16];
-  uint32_t elapsed_ms, duration_ms, artwork_id, artwork_size;
-  uint64_t elapsed_at_ms;
-  char artwork[kPath], name[kText], artist[kText], album[kText], app[64];
+  uint32_t song;
   /* The media controls. */
   unsigned presses;
   char control[8], result[12];
@@ -43,8 +43,6 @@ bool parse(char* text, uint64_t now_ms, Report* r);
 
 bool playing(const Report& r);
 bool paused(const Report& r);
-/* The position now, moved on while it plays, at most the length. */
-uint32_t position(const Report& r, uint64_t now_ms);
 
 }  // namespace report
 

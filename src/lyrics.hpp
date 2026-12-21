@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /* Texts for the cluster: UTF-8 helpers, a long text cut into pieces that
  * fit the cluster's text field, and the strings found in a MOST message's
- * payload or a PPS object. Pure: host-tested. */
+ * payload or in iDrive's car data (JSON). Pure: host-tested. */
 #ifndef LYRICS_LYRICS_HPP
 #define LYRICS_LYRICS_HPP
 
@@ -21,10 +21,6 @@ void trim(char* text);
 /* UTF-16 code units of a UTF-8 text (a character beyond the basic plane
  * counts two). */
 size_t utf16_units(const char* utf8);
-
-/* True for a number written as text: digits with at most signs, points,
- * colons, commas, spaces and an 'x' ("185136", "1.00x", "-3", "0:42"). */
-bool numeric(const char* text);
 
 /* True when every byte is printable ASCII (the cluster's Latin texts). */
 bool is_ascii(const char* text);
@@ -102,17 +98,6 @@ struct Found {
  * read as text, else runs of at least three printable UTF-8 characters.
  * Returns the count, at most `max`. */
 size_t extract_strings(const uint8_t* data, size_t len, Found* out, size_t max);
-
-/* One attribute of a PPS object ("name:encoding:value" lines). */
-struct Attr {
-  char name[48];
-  char encoding[8];
-  char value[200];
-};
-
-/* Parses a PPS object's text: its name from the "@name" line, then up to
- * `max` attributes. Returns the count. */
-size_t parse_pps(const char* text, char* object, size_t object_size, Attr* attrs, size_t max);
 
 /* The string members of a JSON text ("key":"value"), as "key" and "value",
  * nested keys joined with dots is not attempted: only the innermost key.

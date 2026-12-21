@@ -9,7 +9,7 @@
 namespace cand {
 namespace {
 
-/* The name after the last '#' or '.' (a PPS attribute, a JSON member). */
+/* The name after the last '#' or '.' (a JSON member). */
 const char* tail(const char* key) {
   const char* hash = strrchr(key, '#');
   if (hash) return hash + 1;
@@ -20,7 +20,6 @@ const char* tail(const char* key) {
 bool allowed(Filter filter, uint8_t source) {
   switch (filter) {
     case kOnlyMost: return source == kMost || source == kDemo;
-    case kOnlyPps: return source == kPps || source == kDemo;
     case kOnlyCds: return source == kCds || source == kDemo;
     default: return true;
   }
@@ -34,14 +33,6 @@ int score_of(uint8_t source, const char* key) {
   switch (source) {
     case kDemo:
       return 200;
-    case kPps: {
-      if (!titled) return lyrics::contains_any(name, "name|track") && lyrics::contains_any(key, "nowplay|iap2|carplay") ? 40 : 0;
-      int s = 100;
-      if (lyrics::contains_any(key, "nowplay|iap2|carplay|ipod")) s += 30;
-      if (lyrics::contains_any(key, "metadata|renderer|mm")) s += 10;
-      if (lyrics::contains_any(name, "album|artist|genre|composer|sub")) s = 20;
-      return s;
-    }
     case kMost: {
       /* "most 24.53.CE4 #1": the FBlock and the function. */
       unsigned fb = 0, inst = 0, fkt = 0, index = 0;
@@ -123,25 +114,26 @@ int Table::choose(const char* chosen, Filter filter, uint64_t now_ms) const {
     const int i = find(chosen);
     if (i >= 0) return i;
   }
-  /* While the phone's title (iAP2, 100 and more) is there, it alone: empty
-   * for a moment between songs, it let a car show the player's binary
-   * fields in its place. */
-  bool phone = false;
+  /* While a text of 100 and more (the demo's lines) has a value, it alone.
+   * (0.3.5 and before held to the phone's title from PPS even while it was
+   * empty, between songs; with PPS gone that only kept an emptied demo line
+   * in the way.) */
+  bool top = false;
   for (size_t k = 0; k < count_; ++k)
-    if (items_[k].score >= 100 && allowed(filter, items_[k].source)) phone = true;
+    if (items_[k].score >= 100 && items_[k].value[0] && allowed(filter, items_[k].source)) top = true;
   int best = -1;
   for (size_t k = 0; k < count_; ++k) {
     const Candidate& c = items_[k];
     if (c.score <= 0 || !c.value[0] || !allowed(filter, c.source)) continue;
-    if (phone && c.score < 100) continue;
+    if (top && c.score < 100) continue;
     if (best < 0) {
       best = static_cast<int>(k);
       continue;
     }
     const Candidate& b = items_[best];
-    /* The phone's title (iAP2, 100 and more) wins over any lower score,
-     * changed or not: a car showed the navigation's texts, which changed,
-     * in place of the lyrics line, which had not yet. */
+    /* A text of 100 and more wins over any lower score, changed or not: a
+     * car showed the navigation's texts, which changed, in place of the
+     * lyrics line, which had not yet. */
     if ((c.score >= 100 || b.score >= 100) && c.score != b.score) {
       if (c.score > b.score) best = static_cast<int>(k);
       continue;

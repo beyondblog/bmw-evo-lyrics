@@ -275,8 +275,9 @@ class PackageTest(unittest.TestCase):
             self.assertIn("bridge=1.10\n", out)
             self.assertIn("bridge-uses=show,controller\n", out)
             self.assertIn("bridge-optional=status,live-settings,gamepad,touch,service,most,car-data\n", out)
-            self.assertIn("bridge-most=rx:52.00.CFF,rx:82.00.*,rx:24.*.200,", out)
-            self.assertNotIn("rx:*.", out)
+            # The debug build (branch debug-title-probe) receives every
+            # message; it sends what 0.3.6 sends.
+            self.assertIn("bridge-most=rx:*.*.*,tx:82.00.*,tx:24.*.200,", out)
             self.assertIn("entertainment.md.statusMetaInfo", out)
 
 

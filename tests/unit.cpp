@@ -12,6 +12,7 @@
 #include "icons.hpp"
 #include "lyrics.hpp"
 #include "music.hpp"
+#include "probe.hpp"
 #include "report.hpp"
 
 static int failures = 0;
@@ -626,6 +627,171 @@ static void test_icons() {
   free(px);
 }
 
+/* The title probe (the debug build's): what it logs, and its limits, with
+ * a clock of our own. */
+struct ProbeLines {
+  char text[64][400];
+  size_t count;
+  size_t total;
+};
+static void probe_sink(void* context, const char* line) {
+  ProbeLines* l = static_cast<ProbeLines*>(context);
+  if (l->count < 64) snprintf(l->text[l->count++], sizeof(l->text[0]), "%s", line);
+  ++l->total;
+}
+static bool probe_has(const ProbeLines& l, const char* line) {
+  for (size_t i = 0; i < l.count; ++i)
+    if (!strcmp(l.text[i], line)) return true;
+  return false;
+}
+static size_t probe_starting(const ProbeLines& l, const char* start) {
+  size_t n = 0;
+  for (size_t i = 0; i < l.count; ++i)
+    if (!strncmp(l.text[i], start, strlen(start))) ++n;
+  return n;
+}
+/* A UTF-16 MOST string after a byte, as AuxiliaryInput's CE4 has it. */
+static size_t probe_track(uint8_t* out, const char* ascii) {
+  size_t at = 0;
+  out[at++] = 0x01;
+  out[at++] = 0x00;
+  for (const char* p = ascii; *p; ++p) {
+    out[at++] = 0;
+    out[at++] = static_cast<uint8_t>(*p);
+  }
+  out[at++] = 0;
+  out[at++] = 0;
+  return at;
+}
+
+static void test_probe() {
+  CHECK(probe::in_policy(0x24, 0x53, 0xCE4));
+  CHECK(probe::in_policy(0x24, 0x70, 0xC9D));
+  CHECK(probe::in_policy(0x82, 0x00, 0x210));
+  CHECK(probe::in_policy(0x31, 0x02, 0x434));
+  CHECK(!probe::in_policy(0x31, 0x02, 0xCE4));
+  CHECK(!probe::in_policy(0x24, 0x70, 0xD00));
+  CHECK(!probe::in_policy(0x52, 0x01, 0xCFF));
+  char q[64];
+  probe::quote(q, sizeof(q), "a\"b\\c\x01", 80);
+  CHECK(!strcmp(q, "\"a\\\"b\\\\c\\x01\""));
+  probe::quote(q, sizeof(q), "\xE4\xB8\x80\xE4\xBA\x8C\xE4\xB8\x89", 2); /* three Chinese characters */
+  CHECK(!strcmp(q, "\"\xE4\xB8\x80\xE4\xBA\x8C\"..."));
+  probe::quote(q, sizeof(q), "\xC2\x85x", 80);
+  CHECK(!strcmp(q, "\"\\u0085x\""));
+
+  static ProbeLines lines;
+  memset(&lines, 0, sizeof(lines));
+  static probe::Probe p;
+  p.init(&probe_sink, &lines);
+  uint64_t t = 1000;
+  p.tick(t);
+  uint8_t data[128];
+  /* A title in policy, again unchanged, then another; one outside. */
+  size_t n = probe_track(data, "First line");
+  p.most(0x24, 0x53, 0xCE4, 0xC, data, n, t);
+  p.most(0x24, 0x53, 0xCE4, 0xC, data, n, t + 10);
+  n = probe_track(data, "Second line");
+  p.most(0x24, 0x53, 0xCE4, 0xC, data, n, t + 20);
+  p.most(0x40, 0x01, 0x123, 0xC, data, n, t + 30);
+  CHECK(probe_has(lines, "probe text 24.53.CE4 in-policy op c \"First line\""));
+  CHECK(probe_has(lines, "probe text 24.53.CE4 in-policy op c \"Second line\""));
+  CHECK(probe_has(lines, "probe text 40.01.123 outside op c \"Second line\""));
+  CHECK(probe_starting(lines, "probe text 24.53.CE4") == 2);
+  /* Emptied by a Status without texts. */
+  const uint8_t empty[] = {0x01};
+  p.most(0x24, 0x53, 0xCE4, 0xC, empty, 1, t + 40);
+  CHECK(probe_has(lines, "probe text 24.53.CE4 in-policy op c \"\""));
+  /* C9D: its bytes, once per payload. */
+  const uint8_t info[] = {0x00, 0x01, 0x02, 0xFF};
+  p.most(0x24, 0x70, 0xC9D, 0xC, info, sizeof(info), t + 50);
+  p.most(0x24, 0x70, 0xC9D, 0xC, info, sizeof(info), t + 60);
+  CHECK(probe_has(lines, "probe hex 24.70.C9D in-policy op c 4 bytes: 00 01 02 ff"));
+  CHECK(probe_starting(lines, "probe hex 24.70.C9D") == 1);
+  /* A long one: its first 48 bytes. */
+  uint8_t big[60];
+  for (size_t i = 0; i < sizeof(big); ++i) big[i] = static_cast<uint8_t>(0x80 + i);
+  p.most(0x24, 0x70, 0xC9D, 0xC, big, sizeof(big), t + 70);
+  CHECK(probe_starting(lines, "probe hex 24.70.C9D in-policy op c 60 bytes: 80 81 ") == 1);
+  CHECK(strstr(lines.text[lines.count - 1], " af ...") != NULL);
+  /* A track function without a text: its bytes too; the cluster's terminal
+   * and the track time: nothing. */
+  const uint8_t position[] = {0, 0, 0, 2};
+  p.most(0x24, 0x70, 0x434, 0xC, position, sizeof(position), t + 80);
+  CHECK(probe_has(lines, "probe hex 24.70.434 in-policy op c 4 bytes: 00 00 00 02"));
+  size_t before = lines.total;
+  n = probe_track(data, "Drawn");
+  p.most(0x82, 0x00, 0x210, 0xD, data, n, t + 90);
+  p.most(0x24, 0x70, 0xC8E, 0xC, data, n, t + 90);
+  CHECK(lines.total == before);
+  /* Car data, the player, the source shown. */
+  p.cds("entertainment.md.statusMetaInfo", "{\"title\":\"X\"}", t + 100);
+  p.cds("entertainment.md.statusMetaInfo", "{\"title\":\"X\"}", t + 110);
+  CHECK(probe_has(lines, "probe cds entertainment.md.statusMetaInfo \"{\\\"title\\\":\\\"X\\\"}\""));
+  CHECK(probe_starting(lines, "probe cds ") == 1);
+  p.song(0x70, true, true, 5, t + 120);
+  p.song(0x70, true, true, 5, t + 130);
+  p.song(0x70, true, true, 6, t + 140);
+  p.song(0x70, true, false, 6, t + 150);
+  CHECK(probe_has(lines, "probe song 24.70 playing"));
+  CHECK(probe_has(lines, "probe song 24.70 another song"));
+  CHECK(probe_has(lines, "probe song 24.70 paused"));
+  CHECK(probe_starting(lines, "probe song ") == 3);
+  p.showing("most 24.53.CE4 #1", t + 160);
+  p.showing("most 24.53.CE4 #1", t + 170);
+  CHECK(probe_has(lines, "probe showing most 24.53.CE4 #1"));
+  CHECK(probe_starting(lines, "probe showing") == 1);
+
+  /* 30 lines in 10 s: then dropped, said once the window ends; song lines
+   * still go out. Lines so far in this window: 9. */
+  const size_t in_window = lines.total - 3; /* the song lines are not counted */
+  CHECK(in_window == 9);
+  before = lines.total;
+  for (int i = 0; i < 40; ++i) {
+    char text[32];
+    snprintf(text, sizeof(text), "Line %d", i);
+    n = probe_track(data, text);
+    p.most(0x24, 0x53, 0xCE4, 0xC, data, n, t + 200 + static_cast<uint64_t>(i));
+  }
+  CHECK(lines.total - before == 30 - in_window);
+  p.song(0x70, true, true, 6, t + 300);
+  CHECK(lines.total - before == 30 - in_window + 1);
+  p.tick(t + 9000);
+  CHECK(probe_starting(lines, "probe: ") == 0);
+  p.tick(t + 10000);
+  CHECK(!strcmp(lines.text[lines.count - 1], "probe: 19 lines dropped"));
+  /* The 30 s summary: the keys that changed, the most first; dropped
+   * changes counted. */
+  p.tick(t + 30000);
+  CHECK(strncmp(lines.text[lines.count - 1], "probe 30s: 24.53.CE4 x43, ", 26) == 0);
+  CHECK(strstr(lines.text[lines.count - 1], "40.01.123 x1") != NULL);
+  CHECK(strstr(lines.text[lines.count - 1], "cds entertainment.md.statusMetaInfo x1") != NULL);
+  CHECK(strstr(lines.text[lines.count - 1], "C9D") == NULL); /* bytes are no text change */
+  /* Nothing changed: no summary. */
+  before = lines.total;
+  p.tick(t + 60000);
+  CHECK(lines.total == before);
+
+  /* Off: silent. */
+  p.set_on(false);
+  n = probe_track(data, "Silent");
+  p.most(0x24, 0x53, 0xCE4, 0xC, data, n, t + 61000);
+  p.song(0x70, true, false, 7, t + 61000);
+  p.tick(t + 100000);
+  CHECK(lines.total == before);
+  p.set_on(true);
+
+  /* 3000 lines a run, the last says so; then nothing. */
+  static probe::Probe q2;
+  static ProbeLines many;
+  memset(&many, 0, sizeof(many));
+  q2.init(&probe_sink, &many);
+  for (int i = 0; i < 3100; ++i) q2.song(i % 2 ? 0x70 : 0x71, true, true, 0, static_cast<uint64_t>(i));
+  CHECK(many.total == 3000);
+  CHECK(q2.lines() == 3000);
+  CHECK(!q2.on());
+}
+
 int main() {
   test_split();
   test_scroller();
@@ -638,6 +804,7 @@ int main() {
   test_control();
   test_observed();
   test_icons();
+  test_probe();
   if (failures) {
     fprintf(stderr, "%d failures\n", failures);
     return 1;

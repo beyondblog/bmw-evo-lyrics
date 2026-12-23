@@ -156,9 +156,10 @@ const char* const CdsWatcher::kNames[] = {
 };
 const size_t CdsWatcher::kCount = sizeof(kNames) / sizeof(kNames[0]);
 
-void CdsWatcher::init(cand::Table* table, Notes* notes) {
+void CdsWatcher::init(cand::Table* table, Notes* notes, probe::Probe* title_probe) {
   table_ = table;
   notes_ = notes;
+  probe_ = title_probe;
   on_ = cds_.init();
 }
 
@@ -173,6 +174,7 @@ void CdsWatcher::tick(uint64_t now_ms) {
     seq_[i] = seq;
     /* The first value's length in the log, every value in the debug log. */
     if (first) notes_->add(now_ms, "car data %s: read, %u bytes", kNames[i], static_cast<unsigned>(strlen(value)));
+    if (probe_) probe_->cds(kNames[i], value, now_ms);
     char key[cand::kKey];
     snprintf(key, sizeof(key), "cds %s", kNames[i]);
     if (table_->update(cand::kCds, key, value, now_ms) >= 1) nbt::app::log_debug("car data %s: %s", kNames[i], value);

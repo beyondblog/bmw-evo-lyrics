@@ -12,7 +12,8 @@
  * Every text found goes into the candidate table. The log tells where a
  * text arrived (its key, its length); the texts themselves, and the car
  * data's values, only in the debug log (setting Debug log), never a
- * message's bytes. */
+ * message's bytes. The debug build's title probe (src/probe.hpp, setting
+ * Title probe log) is the exception: it logs both, on purpose. */
 #ifndef LYRICS_SOURCES_HPP
 #define LYRICS_SOURCES_HPP
 
@@ -24,6 +25,7 @@
 #include "lyrics.hpp"
 #include "most_port.hpp"
 #include "nbt/app/car_data.hpp"
+#include "probe.hpp"
 
 namespace sources {
 
@@ -89,8 +91,9 @@ class MostProbe : public MostPort::Listener {
 /* Car data: the entertainment properties the package names. */
 class CdsWatcher {
  public:
-  CdsWatcher() : table_(NULL), notes_(NULL), on_(false), read_at_(0) { memset(seq_, 0, sizeof(seq_)); }
-  void init(cand::Table* table, Notes* notes);
+  CdsWatcher() : table_(NULL), notes_(NULL), probe_(NULL), on_(false), read_at_(0) { memset(seq_, 0, sizeof(seq_)); }
+  /* `title_probe`: told every value read (the debug build's title probe). */
+  void init(cand::Table* table, Notes* notes, probe::Probe* title_probe);
   void tick(uint64_t now_ms);
   bool on() const { return on_; }
   /* The names the package declares (release/package.args, --bridge-cds). */
@@ -100,6 +103,7 @@ class CdsWatcher {
  private:
   cand::Table* table_;
   Notes* notes_;
+  probe::Probe* probe_;
   nbt::app::CarData cds_;
   bool on_;
   uint64_t read_at_;

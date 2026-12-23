@@ -256,12 +256,13 @@ class ServiceTest(unittest.TestCase):
         """Seen by the app store's review: 0.3.5 logged messages' bytes and
         whole PPS objects. The log names a text's place and length; the texts,
         the car data's values and the registry's list only in the debug log,
-        and a message's bytes nowhere."""
+        and a message's bytes nowhere. (The title probe of this debug build
+        logs texts and bytes on purpose: off here, as in the store's build.)"""
         (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text(
             '1 {"title":"Secret car data","artist":"X"}\n')
         bridge = Bridge(self.CLASSIC)
         bridge.track = ("一句秘密的歌词", "歌手")
-        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="on")
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="on", probe="off")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "一句秘密的歌词")))
         bridge.ticking = True
         self.wait_logged(f"media player: 24.70 at {AUX:04x} (its track time)")
@@ -281,7 +282,8 @@ class ServiceTest(unittest.TestCase):
         (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text('1 {"title":"Car data"}\n')
         bridge = Bridge(self.CLASSIC)
         bridge.track = ("第一句歌词", "歌手")
-        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="on", debug_log="on")
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="on", debug_log="on",
+                    probe="off")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "第一句歌词")))
         self.wait_logged("new MOST text 24.53.CE4 #1: '第一句歌词'")
         self.wait_logged("cluster text: '第一句歌词' (10 cells, fits:")
@@ -381,7 +383,8 @@ class ServiceTest(unittest.TestCase):
         (self.dir / "data").mkdir()
         (self.dir / "data" / "choice").write_text("cds entertainment.md.statusMetaInfo.title\n")
         bridge = Bridge(self.CLASSIC)
-        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="off")
+        # The title probe (this debug build) logs car data's values: off.
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="off", probe="off")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "From car data")))
         self.wait_logged("car data entertainment.md.statusMetaInfo: read, ")
         self.assertNotIn("From car data", self.logged())
@@ -539,6 +542,98 @@ class ServiceTest(unittest.TestCase):
         bridge.end.send(message(0x0102, 0xFFFF, 0x31, 0x02, 0x434, 0xC, payload))
         self.wait_logged(f"new MOST text 31.02.434 #1 (op c, from 0102, {len(payload)} bytes, encoding 12)")
         bridge.wait_for(lambda f, d: (f, d) == (0x210, text16(2, "Song title")))
+
+    # --- The title probe (this debug build, setting Title probe log). ---
+
+    def probe_lines(self):
+        """The probe's lines in the log, without the tag."""
+        return [l.split("] ", 1)[1] for l in self.logged().splitlines() if "] probe" in l]
+
+    def test_the_title_probe_logs_where_a_title_changes(self):
+        """On by default: a MOST key's texts each time they change, in or
+        outside 0.3.6's receive policy, car data's values, the source shown."""
+        (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text('1 {"title":"From car data"}\n')
+        bridge = Bridge(self.CLASSIC)
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="off")
+        bridge.wait_for(lambda f, d: f == 0xC04)
+        self.wait_logged(", title probe on")
+        self.wait_logged('probe cds entertainment.md.statusMetaInfo "{\\"title\\":\\"From car data\\"}"')
+        bridge.status(0xCE4, track("第一句歌词"))
+        self.wait_logged('probe text 24.53.CE4 in-policy op c "第一句歌词 | 歌手"')
+        bridge.status(0xCE4, track("第一句歌词"))  # the same again: not logged
+        bridge.status(0xCE4, track("第二句歌词"))
+        self.wait_logged('probe text 24.53.CE4 in-policy op c "第二句歌词 | 歌手"')
+        self.assertEqual(sum(1 for l in self.probe_lines() if l.startswith("probe text 24.53.CE4")), 2)
+        # Outside the policy: a player's CE4 (31 sends only 200 and 434 in it).
+        bridge.end.send(message(0x0102, 0xFFFF, 0x31, 0x02, 0xCE4, 0xC, b"\x00\x05\x12Song title\x00"))
+        self.wait_logged('probe text 31.02.CE4 outside op c "Song title"')
+        # A long one: 80 characters, then "...".
+        bridge.status(0xCE4, track("la " * 30, ""))
+        self.wait_logged('probe text 24.53.CE4 in-policy op c "' + ("la " * 30)[:80] + '"...')
+        self.assertTrue(any(re.fullmatch(r"probe showing (most|cds) \S.*", l) for l in self.probe_lines()),
+                        self.probe_lines())
+
+    def test_the_title_probe_shows_the_audio_file_infos_bytes_and_the_song(self):
+        """AuxIn_CurrentAudioFileInfo (24 C9D): its first 48 bytes and its
+        length, once per payload; a TrackPosition's bytes; the player's
+        state and its songs."""
+        bridge = Bridge(self.CLASSIC)
+        bridge.position = b"\x00\x00\x00\x01"  # asked for once the player is known
+        self.launch(bridge, most_query="off")
+        bridge.wait_for(lambda f, d: f == 0xC04)
+        payload = bytes(range(60))
+        bridge.status(0xC9D, payload, inst=0x70)
+        head = " ".join(f"{b:02x}" for b in payload[:48])
+        self.wait_logged(f"probe hex 24.70.C9D in-policy op c 60 bytes: {head} ...")
+        bridge.status(0xC9D, payload, inst=0x70)
+        bridge.status(0xC9D, b"\x01\x02\x03", inst=0x70)
+        self.wait_logged("probe hex 24.70.C9D in-policy op c 3 bytes: 01 02 03")
+        self.assertEqual(sum(1 for l in self.probe_lines() if l.startswith("probe hex 24.70.C9D")), 2)
+        # C9D made 24.70 the player: paused until its track time ticks.
+        self.wait_logged("probe song 24.70 paused")
+        self.wait_logged("probe hex 24.70.434 in-policy op c 4 bytes: 00 00 00 01")
+        bridge.ticking = True
+        self.wait_logged("probe song 24.70 playing")
+        time.sleep(0.5)
+        bridge.move(b"\x00\x00\x00\x02")
+        self.wait_logged("probe song 24.70 another song")
+        bridge.ticking = False
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline and self.probe_lines().count("probe song 24.70 paused") < 2:
+            time.sleep(0.05)
+        self.assertEqual(self.probe_lines().count("probe song 24.70 paused"), 2, self.probe_lines())
+        self.assertEqual(self.probe_lines().count("probe song 24.70 playing"), 1, self.probe_lines())
+
+    def test_the_title_probe_keeps_to_30_lines_in_10_s(self):
+        bridge = Bridge(self.CLASSIC)
+        self.launch(bridge, most_query="off")
+        bridge.wait_for(lambda f, d: f == 0xC04)
+        for i in range(50):
+            bridge.end.send(message(0x0102, 0xFFFF, 0x40, 0x01, 0x123, 0xC, utf16(f"Line {i}")))
+        self.wait_logged("lines dropped", timeout=14)
+        lines = self.probe_lines()
+        at = next(i for i, l in enumerate(lines) if l.endswith(" lines dropped"))
+        limited = [l for l in lines[:at] if not l.startswith(("probe song ", "probe 30s:", "probe: "))]
+        self.assertEqual(len(limited), 30, lines)
+        dropped = int(re.fullmatch(r"probe: (\d+) lines dropped", lines[at]).group(1))
+        self.assertGreaterEqual(dropped, 20)
+
+    def test_the_title_probe_off_is_silent(self):
+        (self.cds / "nbt-bridge1-cds-entertainment.md.statusMetaInfo").write_text('1 {"title":"From car data"}\n')
+        bridge = Bridge(self.CLASSIC)
+        self.launch(bridge, caps="service,most,live-settings,car-data", most_query="off", probe="off")
+        bridge.wait_for(lambda f, d: f == 0xC04)
+        bridge.status(0xCE4, track("第一句歌词"))
+        bridge.status(0xC9D, b"\x01\x02\x03\x04", inst=0x70)
+        bridge.position = b"\x00\x00\x00\x01"
+        bridge.ticking = True
+        self.wait_logged(f"media player: 24.70 at {AUX:04x}")
+        self.wait_report("\nM\t1\tPlaying\t")
+        bridge.wait_for(lambda f, d: f == 0x210 and d[:2] == bytes([0, 2]) and len(d) > 3)
+        time.sleep(1)
+        self.assertIn(", title probe off", self.logged())
+        self.assertEqual(self.probe_lines(), [])
+        self.assertIsNone(HEX_DUMP.search(self.logged()), self.logged())
 
     def test_a_silent_cluster_gets_nothing_shown(self):
         bridge = Bridge({}, answer=False)

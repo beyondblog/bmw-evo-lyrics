@@ -82,6 +82,11 @@ Automatic) or the `Language` setting's.
 
 The car test, in Chinese: [docs/car-test.zh.md](docs/car-test.zh.md).
 
+This branch (`debug-title-probe`) is a debug build, not the store's: it
+receives every MOST message and logs where the track title arrives (setting
+`Title probe log`, lines `probe ...`). Its guide, in Chinese:
+[docs/debug-probe.zh.md](docs/debug-probe.zh.md).
+
 ## Build
 
 Next to this repository: `../sdk` at `release/sdk.ref` with its submodules,

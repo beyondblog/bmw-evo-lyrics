@@ -18,8 +18,14 @@ show,controller
 # entertainment texts.
 --bridge-optional
 status,live-settings,gamepad,touch,service,most,car-data
-# Only what src/ reads and sends (no rule with a wildcard FBlock; 34 rules,
-# 422 bytes):
+# DEBUG BUILD (branch debug-title-probe, not for the store): every message
+# is received (rx:*.*.*), so the title probe (src/probe.hpp) sees where the
+# track title arrives. The tx and sub rules are 0.3.6's. 0.3.6 received only
+# (15 rx rules; src/probe.cpp, kRules: "in-policy"):
+#   rx:52.00.CFF,rx:82.00.*,rx:24.*.200,rx:24.*.434,rx:24.*.C8E,rx:24.*.C8F,
+#   rx:24.*.C90,rx:24.*.C91,rx:24.*.C9D,rx:24.*.CCF,rx:24.*.CE4,rx:31.*.200,
+#   rx:31.*.434,rx:32.*.200,rx:32.*.434
+# What src/ reads and sends:
 # rx 52/00 CFF: the guidance moved between cluster and windscreen display
 #   (the text measured again). rx and tx 82/00: the cluster's terminal, its
 #   drawing calls and answers, and others drawing there.
@@ -34,7 +40,7 @@ status,live-settings,gamepad,touch,service,most,car-data
 # rx and tx 31, 32 (the players): Get of 200 and 434, and their Status.
 # sub: AuxiliaryInput's track information, on the instances seen on NBT Evo.
 --bridge-most
-rx:52.00.CFF,rx:82.00.*,rx:24.*.200,rx:24.*.434,rx:24.*.C8E,rx:24.*.C8F,rx:24.*.C90,rx:24.*.C91,rx:24.*.C9D,rx:24.*.CCF,rx:24.*.CE4,rx:31.*.200,rx:31.*.434,rx:32.*.200,rx:32.*.434,tx:82.00.*,tx:24.*.200,tx:24.*.434,tx:24.*.C90,tx:24.*.C91,tx:24.*.CCF,tx:24.*.CE4,tx:31.*.200,tx:31.*.434,tx:32.*.200,tx:32.*.434,sub:24.01.434,sub:24.01.CE4,sub:24.02.434,sub:24.02.CE4,sub:24.03.434,sub:24.03.CE4,sub:24.53.434,sub:24.53.CE4
+rx:*.*.*,tx:82.00.*,tx:24.*.200,tx:24.*.434,tx:24.*.C90,tx:24.*.C91,tx:24.*.CCF,tx:24.*.CE4,tx:31.*.200,tx:31.*.434,tx:32.*.200,tx:32.*.434,sub:24.01.434,sub:24.01.CE4,sub:24.02.434,sub:24.02.CE4,sub:24.03.434,sub:24.03.CE4,sub:24.53.434,sub:24.53.CE4
 # The car data the application reads (src/sources.cpp, CdsWatcher::kNames).
 --bridge-cds
 entertainment.md.statusMetaInfo,entertainment.rhmi.statusMetaInfo,entertainment.drive.statusMetaInfo,entertainment.descriptionCurrentSource,entertainment.multimedia,entertainment.md.statusCurrentSource
@@ -61,14 +67,16 @@ demo|Demo lyrics|off|off,on
 language|Language|auto|auto,en,zh,ja,de,fr
 --setting
 debug_log|Debug log|off|off,on
+--setting
+probe|Title probe log|on|on,off
 --icon
 release/icon.png
 --name
 Lyrics
 # What the phone app shows before an install. The whole manifest (these
 # texts, the settings and the bridge policies with the package's sizes and
-# digests) must stay within 2048 bytes: the MOST policy above takes 422, so
-# the texts are short (the README has the rest).
+# digests) must stay within 2048 bytes: the texts are short (the README has
+# the rest).
 --property
 Licence|MPL-2.0; fonts OFL-1.1
 --text
@@ -78,4 +86,4 @@ With a phone app's car lyrics on, the title is the current line.
 --text
 Draws on the navigation panel; gives way to navigation.
 --text
-Watches MOST and car data for the title.
+Debug build: logs the titles it finds on MOST and in car data.

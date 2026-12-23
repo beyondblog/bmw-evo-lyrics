@@ -39,6 +39,7 @@
 #include "nbt/ui/text.hpp"
 #include "nbt/ui/window.hpp"
 #include "player.hpp"
+#include "probe.hpp"
 #include "report.hpp"
 #include "sources.hpp"
 #include "text.hpp"
@@ -167,12 +168,15 @@ bool read_report(const nbt::app::Lifecycle& lifecycle, uint64_t now_ms, char* te
 /* A text for a report line: no tabs or line ends. */
 void field(char* out, size_t size, const char* text) { lyrics::copy_text(out, size, text); }
 
-/* Every MOST message to the text probe and to the media controls. */
+/* Every MOST message to the text probe, the title probe (this debug build)
+ * and the media controls. */
 class Taps : public MostPort::Listener {
  public:
-  Taps(sources::MostProbe* probe, control::Controller* control) : probe_(probe), control_(control) {}
+  Taps(sources::MostProbe* probe, probe::Probe* title_probe, control::Controller* control)
+      : probe_(probe), title_probe_(title_probe), control_(control) {}
   void on_most(const cluster::Message& m, uint64_t now_ms) {
     probe_->on_most(m, now_ms);
+    title_probe_->most(m.fblock, m.inst, m.fkt, m.op, m.data, m.len, now_ms);
     control_->on_most(m.src, m.dst, m.fblock, m.inst, m.fkt, m.op, m.data, m.len, now_ms);
   }
   void on_registry(const uint16_t* keys, const uint16_t* addresses, size_t count, uint64_t now_ms) {
@@ -181,8 +185,12 @@ class Taps : public MostPort::Listener {
 
  private:
   sources::MostProbe* probe_;
+  probe::Probe* title_probe_;
   control::Controller* control_;
 };
+
+/* The title probe's lines: the application's log (info). */
+void probe_line(void*, const char* line) { nbt::app::log_info("%s", line); }
 
 /* The work: the MOST channel, the cluster, the sources. */
 class Lyrics {
@@ -190,7 +198,7 @@ class Lyrics {
   Lyrics()
       : lifecycle_(NULL), have_most_(false), demo_(false), memory_(true), blank_when_empty_(true), max_cells_(18),
         filter_(cand::kAll), shown_index_(-1), fresh_(true), demo_at_(0),
-        demo_line_(0), reported_at_(0), command_at_(0), command_stamp_(0), taps_(&probe_, &control_) {
+        demo_line_(0), reported_at_(0), command_at_(0), command_stamp_(0), taps_(&probe_, &title_probe_, &control_) {
     value_[0] = piece_[0] = previous_[0] = published_[0] = 0;
     published_song_ = published_presses_ = published_result_ = 0;
     motion_.pages = false;
@@ -205,7 +213,8 @@ class Lyrics {
     engine_.init(&port_, &engine_log, NULL);
     have_most_ = port_.open();
     probe_.init(&table_, &notes_, &port_);
-    cds_.init(&table_, &notes_);
+    title_probe_.init(&probe_line, NULL);
+    cds_.init(&table_, &notes_, &title_probe_);
     control_.init(&send_command, &control_note, this);
     char path[300], text[512];
     path_in(*lifecycle, "controls", path, sizeof(path));
@@ -254,12 +263,16 @@ class Lyrics {
     blank_when_empty_ = strcmp(s.get("empty", "blank"), "keep") != 0;
     probe_.set_query(strcmp(s.get("most_query", "on"), "off") != 0);
     demo_ = !strcmp(s.get("demo", "off"), "on");
+    /* The debug build's title probe: on unless set off. */
+    const bool title_probe = strcmp(s.get("probe", "on"), "off") != 0;
+    title_probe_.set_on(title_probe);
     engine_.set_config(config, now_ms);
     fresh_ = true; /* the line set again */
-    nbt::app::log_info("settings: cluster %s, layout %s, field %s, source %s%s, %u characters wide, long lines %s, empty %s, MOST questions %s, demo %s",
+    nbt::app::log_info("settings: cluster %s, layout %s, field %s, source %s%s, %u characters wide, long lines %s, empty %s, MOST questions %s, demo %s, title probe %s",
                        config.enabled ? "on" : "off", layout, fieldname, source,
                        strcmp(stored, source) ? " (stored: no longer a choice)" : "", static_cast<unsigned>(max_cells_ / 2),
-                       longlines, blank_when_empty_ ? "blank" : "keep", s.get("most_query", "on"), demo_ ? "on" : "off");
+                       longlines, blank_when_empty_ ? "blank" : "keep", s.get("most_query", "on"), demo_ ? "on" : "off",
+                       title_probe ? "on" : "off");
   }
 
   int fd() const { return port_.fd(); }
@@ -267,6 +280,7 @@ class Lyrics {
   void step(uint64_t now_ms) {
     port_.pump(&engine_, &taps_, now_ms);
     probe_.tick(now_ms);
+    title_probe_.tick(now_ms);
     follow_controls(now_ms);
     cds_.tick(now_ms);
     /* The demo: lines that fit, and one that scrolls through once. */
@@ -289,6 +303,7 @@ class Lyrics {
   void show(uint64_t now_ms) {
     const int i = table_.choose("", filter_, now_ms);
     const char* value = i >= 0 ? table_.at(static_cast<size_t>(i)).value : "";
+    title_probe_.showing(i >= 0 ? table_.at(static_cast<size_t>(i)).key : "", now_ms);
     if (i != shown_index_) {
       shown_index_ = i;
       if (i >= 0)
@@ -344,7 +359,9 @@ class Lyrics {
     }
     /* The song as the player tells it on MOST. */
     control_.ask(now_ms);
-    control_.song(control_.observed(now_ms), now_ms);
+    const control::State observed = control_.observed(now_ms);
+    control_.song(observed, now_ms);
+    title_probe_.song(control_.player_instance(), observed.present, observed.playing, observed.song, now_ms);
     if (control_.take_changed()) {
       char path[300], text[512];
       control_.save(text, sizeof(text));
@@ -453,6 +470,7 @@ class Lyrics {
   sources::Notes notes_;
   sources::MostProbe probe_;
   sources::CdsWatcher cds_;
+  probe::Probe title_probe_;
   control::Controller control_;
   bool have_most_, demo_, memory_, blank_when_empty_;
   size_t max_cells_;
